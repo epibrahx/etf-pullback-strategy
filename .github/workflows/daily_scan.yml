@@ -1,0 +1,71 @@
+name: Daily ETF Pullback Scan
+
+on:
+  schedule:
+    # CN A-share market close: Mon-Fri 15:25 CST (07:25 UTC)
+    - cron: "25 7 * * 1-5"
+    # US market close: Mon-Fri 16:30 EST (21:30 UTC)
+    - cron: "30 21 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      market:
+        description: "Market to scan (all / cn / us)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - cn
+          - us
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    # Tip: If connected to InstaBox GitHub App, replace `ubuntu-latest` with `instabox-medium`
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies & run unit tests
+        run: |
+          uv sync
+          uv run pytest -q
+
+      - name: Run ETF Momentum + Pullback Scanner
+        run: |
+          MARKET="${{ inputs.market || 'all' }}"
+          if [ "${{ github.event.schedule }}" = "25 7 * * 1-5" ]; then
+            MARKET="cn"
+          elif [ "${{ github.event.schedule }}" = "30 21 * * 1-5" ]; then
+            MARKET="us"
+          fi
+          uv run etf-scan --market "$MARKET" --out-dir reports
+
+          for f in reports/latest_*.md; do
+            if [ -f "$f" ]; then
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: Commit latest reports to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/
+          git diff --staged --quiet || git commit -m "chore(reports): update daily scan reports [skip ci]" && git push
+
+      - name: Upload Markdown reports artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-etf-pullback-reports
+          path: reports/*.md
+          retention-days: 30

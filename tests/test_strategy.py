@@ -1,0 +1,125 @@
+import numpy as np
+import pandas as pd
+
+from etf_pullback.strategy import (
+    SectorEval,
+    calculate_position,
+    evaluate_etf,
+    evaluate_stock_in_sector,
+    select_top_sectors,
+)
+
+
+def _make_uptrend_df(n: int = 80, start: float = 10.0, step: float = 0.08, vol: float = 1_000_000.0) -> pd.DataFrame:
+    dates = pd.date_range("2026-08-01", periods=n, freq="B").strftime("%Y-%m-%d")
+    closes = np.array([start + i * step for i in range(n)], dtype=float)
+    opens = closes - step * 0.4
+    highs = closes + step * 0.5
+    lows = opens - step * 0.3
+    vols = np.full(n, vol, dtype=float)
+    return pd.DataFrame({
+        "date": dates, "open": opens, "high": highs,
+        "low": lows, "close": closes, "volume": vols,
+    })
+
+
+def test_turtle_position_sizing_and_7pct_cap():
+    # 500k capital, 1% risk = 5,000 RMB. Entry 20.0, local_low 19.5 -> stop = 19.5 * 0.985 = 19.2075 (stop_pct ~ 3.9625%)
+    plan = calculate_position(entry_price=20.0, local_low=19.5, capital=500_000, lot_size=100)
+    assert plan.valid is True
+    assert 0.039 < plan.stop_pct < 0.041
+    # Target ~126k -> capped by 25% = 125,000 -> 6,200 shares (62 lots)
+    assert plan.shares == 6200
+    assert plan.weight_pct <= 0.25
+
+    # Wide stop (>7%) must be rejected to prevent chasing extended rebounds
+    wide = calculate_position(entry_price=20.0, local_low=18.5, capital=500_000, lot_size=100)
+    assert wide.valid is False
+    assert wide.shares == 0
+
+
+def test_etf_stage2_and_breadth_filter():
+    etf_df = _make_uptrend_df(80, start=1.0, step=0.008)
+    strong_h = _make_uptrend_df(80, start=20.0, step=0.2)
+    weak_h = _make_uptrend_df(80, start=30.0, step=-0.2)
+
+    # 6 strong, 2 weak -> 75% breadth >= 60% -> qualified
+    holdings_ok = {f"s{i}": strong_h for i in range(6)} | {f"w{i}": weak_h for i in range(2)}
+    ev_ok = evaluate_etf("512480", "半导体ETF", etf_df, holdings_ok)
+    assert ev_ok is not None
+    assert ev_ok.is_stage2 is True
+    assert ev_ok.breadth_ratio == 0.75
+    assert ev_ok.qualified is True
+
+    # 2 strong, 6 weak (giant stock distortion) -> 25% breadth < 60% -> rejected
+    holdings_bad = {f"s{i}": strong_h for i in range(2)} | {f"w{i}": weak_h for i in range(6)}
+    ev_bad = evaluate_etf("512480", "半导体ETF", etf_df, holdings_bad)
+    assert ev_bad is not None
+    assert ev_bad.qualified is False
+    assert select_top_sectors([ev_ok, ev_bad], top_n=2) == [ev_ok]
+
+
+def test_pullback_buy_and_falling_knife_rejection():
+    df = _make_uptrend_df(80, start=20.0, step=0.25, vol=1_000_000.0)
+    # Create prior impulse peak around bar -8, then low-volume pullback to MA20, then right-side bullish candle today
+    df.loc[70:74, "close"] += 2.2
+    df.loc[70:74, "high"] += 2.5
+    df.loc[72, "volume"] = 2_500_000.0  # peak impulse volume
+
+    ma20_approx = float(df["close"].iloc[-20:-1].mean())
+    # Yesterday: low-volume test of MA20
+    df.loc[78, "open"] = ma20_approx * 1.005
+    df.loc[78, "high"] = ma20_approx * 1.008
+    df.loc[78, "low"] = ma20_approx * 0.995
+    df.loc[78, "close"] = ma20_approx * 0.998
+    df.loc[78, "volume"] = 600_000.0  # < 50% of 2.5M peak
+
+    # Today: right-side bullish reversal candle closing above yesterday's high
+    df.loc[79, "open"] = ma20_approx * 0.999
+    df.loc[79, "low"] = ma20_approx * 0.996
+    df.loc[79, "close"] = ma20_approx * 1.018
+    df.loc[79, "high"] = ma20_approx * 1.022
+    df.loc[79, "volume"] = 1_100_000.0
+
+    sector = SectorEval("512480", "半导体ETF", 1.5, 1.45, 1.3, 0.05, 0.15, 0.10, True, 0.8, True)
+    sig = evaluate_stock_in_sector("002371", "北方华创", df, sector, capital=500_000, lot_size=100)
+    assert sig is not None
+    assert sig.signal_type == "PULLBACK_BUY"
+    assert sig.position.valid is True
+
+    # If today is a heavy-volume red falling knife instead -> never trigger PULLBACK_BUY
+    knife = df.copy()
+    knife.loc[79, "open"] = ma20_approx * 1.01
+    knife.loc[79, "close"] = ma20_approx * 0.985
+    knife.loc[79, "low"] = ma20_approx * 0.980
+    knife.loc[79, "volume"] = 2_600_000.0
+    sig_knife = evaluate_stock_in_sector("002371", "北方华创", knife, sector, capital=500_000, lot_size=100)
+    assert sig_knife is None or sig_knife.signal_type != "PULLBACK_BUY"
+
+
+def test_wyckoff_spring_buy():
+    # Uptrend into a 30-day horizontal box [48.0, 52.0], brief shakeout to 47.4 yesterday, bullish reclaim to 48.6 today
+    df = _make_uptrend_df(80, start=30.0, step=0.35, vol=1_000_000.0)
+    for i in range(50, 78):
+        df.loc[i, "open"] = 49.5
+        df.loc[i, "close"] = 50.0
+        df.loc[i, "high"] = 51.2
+        df.loc[i, "low"] = 48.0
+
+    # Yesterday: shakeout below 48.0 box low (within 3.5%)
+    df.loc[78, "open"] = 48.3
+    df.loc[78, "high"] = 48.5
+    df.loc[78, "low"] = 47.3
+    df.loc[78, "close"] = 47.8
+
+    # Today: right-side bullish candle reclaiming > 48.0
+    df.loc[79, "open"] = 47.9
+    df.loc[79, "low"] = 47.7
+    df.loc[79, "close"] = 48.8
+    df.loc[79, "high"] = 49.0
+
+    sector = SectorEval("515880", "通信ETF", 1.2, 1.18, 1.1, -0.01, 0.08, 0.035, True, 0.75, True)
+    sig = evaluate_stock_in_sector("300308", "中际旭创", df, sector, capital=500_000, lot_size=100)
+    assert sig is not None
+    assert sig.signal_type == "SPRING_BUY"
+    assert sig.position.valid is True
