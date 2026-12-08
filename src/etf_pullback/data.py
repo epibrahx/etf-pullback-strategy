@@ -45,11 +45,11 @@ def _fetch_cn_tencent_qfq(code: str, bars: int = 140) -> pd.DataFrame | None:
     return _standardize_df(pd.DataFrame(parsed))
 
 
-def _fetch_cn_sina_kline(code: str, bars: int = 140) -> pd.DataFrame | None:
+def _fetch_cn_sina_kline(code: str, bars: int = 140, scale: int = 240) -> pd.DataFrame | None:
     sym = cn_symbol(code)
     url = (
         "https://quotes.sina.cn/cn/api/json_v2.php/"
-        f"CN_MarketDataService.getKLineData?symbol={sym}&scale=240&ma=no&datalen={bars}"
+        f"CN_MarketDataService.getKLineData?symbol={sym}&scale={scale}&ma=no&datalen={bars}"
     )
     r = _SESSION.get(url, timeout=8)
     r.raise_for_status()
@@ -129,12 +129,30 @@ def fetch_cn_batch(codes: list[str], etf_codes: set[str] | None = None, bars: in
     return results
 
 
-def fetch_us_batch(tickers: list[str], period: str = "9mo") -> dict[str, pd.DataFrame]:
+def fetch_cn_30m_batch(codes: list[str], bars: int = 60) -> dict[str, pd.DataFrame]:
+    unique = list(dict.fromkeys(codes))
+    if not unique:
+        return {}
+    results: dict[str, pd.DataFrame] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(_fetch_cn_sina_kline, c, bars, 30): c for c in unique}
+        for fut in as_completed(futs):
+            code = futs[fut]
+            try:
+                df = fut.result()
+                if df is not None:
+                    results[code] = df
+            except Exception:
+                continue
+    return results
+
+
+def fetch_us_batch(tickers: list[str], period: str = "9mo", interval: str = "1d") -> dict[str, pd.DataFrame]:
     unique = list(dict.fromkeys(tickers))
     if not unique:
         return {}
     raw = yf.download(
-        unique, period=period, interval="1d", group_by="ticker",
+        unique, period=period, interval=interval, group_by="ticker",
         auto_adjust=True, progress=False, threads=True,
     )
     results: dict[str, pd.DataFrame] = {}
@@ -142,19 +160,24 @@ def fetch_us_batch(tickers: list[str], period: str = "9mo") -> dict[str, pd.Data
         return results
 
     is_multi = isinstance(raw.columns, pd.MultiIndex)
+    date_fmt = "%Y-%m-%d %H:%M" if interval != "1d" else "%Y-%m-%d"
     for t in unique:
         try:
             sub = raw[t].copy() if is_multi else raw.copy()
             sub = sub.dropna(subset=["Open", "High", "Low", "Close"]).reset_index()
-            date_col = "Date" if "Date" in sub.columns else sub.columns[0]
+            date_col = "Datetime" if "Datetime" in sub.columns else ("Date" if "Date" in sub.columns else sub.columns[0])
             sub = sub.rename(columns={
                 date_col: "date", "Open": "open", "High": "high",
                 "Low": "low", "Close": "close", "Volume": "volume",
             })
-            sub["date"] = pd.to_datetime(sub["date"]).dt.strftime("%Y-%m-%d")
+            sub["date"] = pd.to_datetime(sub["date"]).dt.strftime(date_fmt)
             df = _standardize_df(sub)
             if df is not None:
                 results[t] = df
         except Exception:
             continue
     return results
+
+
+def fetch_us_30m_batch(tickers: list[str], period: str = "1mo") -> dict[str, pd.DataFrame]:
+    return fetch_us_batch(tickers, period=period, interval="30m")

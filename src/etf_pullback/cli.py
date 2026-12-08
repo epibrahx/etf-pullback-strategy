@@ -1,5 +1,5 @@
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,7 +8,7 @@ import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from etf_pullback.data import fetch_cn_batch, fetch_us_batch
+from etf_pullback.data import fetch_cn_30m_batch, fetch_cn_batch, fetch_us_30m_batch, fetch_us_batch
 from etf_pullback.decision import (
     DecisionRecord,
     PortfolioState,
@@ -19,6 +19,7 @@ from etf_pullback.decision import (
 from etf_pullback.strategy import (
     SectorEval,
     StockSignal,
+    evaluate_30m_trigger,
     evaluate_etf,
     evaluate_stock_in_sector,
     select_top_sectors,
@@ -112,6 +113,13 @@ def run_market_scan(market: str, capital: float | None = None, top_n: int = 4) -
     buy_signals.sort(key=lambda s: s.rs_vs_etf_20d, reverse=True)
     watch_signals.sort(key=lambda s: s.rs_vs_etf_20d, reverse=True)
 
+    # Enrich actionable & watchlist candidates with 30-minute confirmation window
+    target_codes = [s.code for s in buy_signals + watch_signals]
+    if target_codes:
+        bars_30m = fetch_cn_30m_batch(target_codes) if mkt == "CN" else fetch_us_30m_batch(target_codes)
+        buy_signals = [replace(s, m30=evaluate_30m_trigger(bars_30m.get(s.code))) for s in buy_signals]
+        watch_signals = [replace(s, m30=evaluate_30m_trigger(bars_30m.get(s.code))) for s in watch_signals]
+
     return MarketScanResult(
         market=mkt,
         as_of_date=as_of,
@@ -196,15 +204,16 @@ def render_markdown(res: MarketScanResult) -> str:
         lines.append("_暂无贴近 MA20 或前低 3.5% 以内的缩量领涨股。_")
     else:
         lines.extend([
-            "| 代码 | 名称 | 所属主线 | 现价 | 关键支撑位 | 20日超额RS | 量能萎缩比 | 预估止损宽 | 备注 |",
-            "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
+            "| 代码 | 名称 | 所属主线 | 现价 | 关键支撑位 | 20日超额RS | 量能萎缩比 | 30m观察窗口 | 预估止损宽 | 备注 |",
+            "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: | :--- |",
         ])
         for sig in res.watch_signals:
             p = sig.position
+            m30_txt = sig.m30.note if sig.m30 else "-"
             lines.append(
                 f"| `{sig.code}` | {sig.name} | {sig.etf_name} | {sig.close:.2f} | "
                 f"{sig.support_level:.2f} | {sig.rs_vs_etf_20d:+.1%} | {sig.vol_shrink_ratio:.0%} | "
-                f"{p.stop_pct:.1%} | 等待尾盘止跌阳线 ({p.note}) |"
+                f"{m30_txt} | {p.stop_pct:.1%} | 等待尾盘止跌阳线 ({p.note}) |"
             )
 
     lines.append("")
@@ -356,6 +365,8 @@ def _render_market_section(
             p = sig.position
             rs_cls = "pos" if sig.rs_vs_etf_20d >= 0 else "neg"
             stp_cls = "neg" if not p.valid else ""
+            m30_cls = "pos" if (sig.m30 and sig.m30.ready) else "muted"
+            m30_txt = sig.m30.note if sig.m30 else "-"
             wrows.append(
                 f"""<tr>
                   <td><span class="strong">{html.escape(sig.name)}</span> <span class="mono dim">{html.escape(sig.code)}</span> <span class="dim small">· {html.escape(sig.etf_name)}</span></td>
@@ -363,12 +374,13 @@ def _render_market_section(
                   <td class="mono num">{sig.support_level:.2f}</td>
                   <td class="mono num {rs_cls}">{sig.rs_vs_etf_20d:+.1%}</td>
                   <td class="mono num muted">{sig.vol_shrink_ratio:.0%}</td>
+                  <td class="mono small {m30_cls}">{html.escape(m30_txt)}</td>
                   <td class="mono num {stp_cls}">{p.stop_pct:.1%}</td>
                   <td class="small {stp_cls or 'muted'}">{html.escape(p.note)}</td>
                 </tr>"""
             )
         watch_html = f"""<table>
-          <thead><tr><th>标的 / 主线</th><th class="num">现价</th><th class="num">支撑</th><th class="num">20D RS</th><th class="num">缩量比</th><th class="num">止损宽</th><th>风控备注</th></tr></thead>
+          <thead><tr><th>标的 / 主线</th><th class="num">现价</th><th class="num">支撑</th><th class="num">20D RS</th><th class="num">缩量比</th><th>30M 窗口</th><th class="num">止损宽</th><th>风控备注</th></tr></thead>
           <tbody>{"".join(wrows)}</tbody>
         </table>"""
 

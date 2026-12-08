@@ -209,3 +209,27 @@ def test_autonomous_decision_lifecycle(tmp_path):
     assert recs3[0].action == "SELL_STOP"
     assert state3.positions == []
     assert len(load_recent_decisions(tmp_path / "decisions_cn.jsonl", limit=10)) >= 4
+
+
+def test_30m_trigger_evaluation():
+    from etf_pullback.strategy import evaluate_30m_trigger
+
+    df30 = _make_uptrend_df(30, start=20.0, step=0.05, vol=200_000.0)
+    # Last 30m bar: bullish candle above 30m MA20 with 1.5x volume
+    ma20 = float(df30["close"].iloc[-20:].mean())
+    df30.loc[29, "open"] = ma20 * 0.995
+    df30.loc[29, "close"] = ma20 * 1.015
+    df30.loc[29, "high"] = ma20 * 1.018
+    df30.loc[29, "low"] = ma20 * 0.992
+    df30.loc[29, "volume"] = 300_000.0
+    sig = evaluate_30m_trigger(df30)
+    assert sig is not None
+    assert sig.ready is True
+    assert "30m站上MA20" in sig.note
+
+    # Below 30m MA20 -> not ready
+    df30_weak = df30.copy()
+    df30_weak.loc[29, "close"] = ma20 * 0.98
+    sig_weak = evaluate_30m_trigger(df30_weak)
+    assert sig_weak is not None
+    assert sig_weak.ready is False

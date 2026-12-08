@@ -17,6 +17,17 @@ class PositionPlan:
 
 
 @dataclass(frozen=True)
+class Intraday30mSignal:
+    ready: bool
+    close: float
+    ma20: float
+    local_low: float
+    vol_ratio: float
+    stop_pct: float
+    note: str
+
+
+@dataclass(frozen=True)
 class StockSignal:
     code: str
     name: str
@@ -32,6 +43,7 @@ class StockSignal:
     vol_shrink_ratio: float
     support_level: float
     position: PositionPlan
+    m30: Intraday30mSignal | None = None
 
 
 @dataclass(frozen=True)
@@ -262,3 +274,42 @@ def evaluate_stock_in_sector(
         )
 
     return None
+
+
+def evaluate_30m_trigger(df_30m: pd.DataFrame | None, stop_buffer: float = 0.015) -> Intraday30mSignal | None:
+    """Confirm 30-minute right-side strength above 30m MA20 near daily support."""
+    if df_30m is None or len(df_30m) < 22:
+        return None
+    close = df_30m["close"]
+    open_ = df_30m["open"]
+    low = df_30m["low"]
+    vol = df_30m["volume"]
+
+    c_now = float(close.iloc[-1])
+    o_now = float(open_.iloc[-1])
+    c_prev = float(close.iloc[-2])
+    ma20 = float(close.iloc[-20:].mean())
+    local_low = float(low.iloc[-6:].min())
+    vol_ma10 = float(vol.iloc[-11:-1].mean())
+    vol_ratio = (float(vol.iloc[-1]) / vol_ma10) if vol_ma10 > 0 else 1.0
+
+    stop_price = local_low * (1.0 - stop_buffer)
+    stop_pct = max(0.0, (c_now - stop_price) / c_now) if c_now > 0 else 0.0
+
+    ready = (c_now > o_now) and (c_now > c_prev) and (c_now > ma20) and (vol_ratio >= 0.90)
+    if ready:
+        note = f"30m站上MA20 ({vol_ratio:.1f}x量 · 窄损{stop_pct:.1%})"
+    elif c_now > ma20:
+        note = f"30m MA20上方整固 ({vol_ratio:.1f}x量)"
+    else:
+        note = f"30m MA20下方蓄势 ({(c_now / ma20 - 1):+.1%})"
+
+    return Intraday30mSignal(
+        ready=ready,
+        close=c_now,
+        ma20=ma20,
+        local_low=local_low,
+        vol_ratio=vol_ratio,
+        stop_pct=stop_pct,
+        note=note,
+    )
