@@ -46,4 +46,10 @@ uv run etf-scan --serve 8000
 - **GitHub Actions 每日定时日报**：`.github/workflows/daily_scan.yml` 在每个交易日 **A 股收盘后 (15:25 CST)** 与 **美股收盘后 (16:30 EST)** 自动运行，将渲染好的信号表写入 Actions **Job Summary** 并归档更新 `reports/latest_cn.md` 与 `reports/latest_us.md`。
 - **InstaBox CI / 云端看板**：若已安装 InstaBox GitHub App，可将 workflow 中的 `runs-on: ubuntu-latest` 一行切换为 `runs-on: instabox-medium`；也可在 InstaBox 云沙箱内常驻运行 `uv run etf-scan --serve 8000` 并发布端口随时查看实时看板。
 
+## 文档与 Agent 上下文归档
+
+- [AGENTS.md](./AGENTS.md) — AI Agent 快速接手指南、架构地图与不变量约束
+- [docs/SOP.md](./docs/SOP.md) — 《ETF 顺势定位 + 个股回踩低吸》完整实盘 SOP
+- [docs/CONVERSATION_ARCHIVE.md](./docs/CONVERSATION_ARCHIVE.md) — 策略演进、技术取舍与完整对话决策归档
+
 > **风险提示**：历史统计规律与技术信号不代表未来收益。回踩低吸策略在单边逼空疯牛中存在踏空风险，在快速轮动震荡市或突发跳空低开黑天鹅中可能面临连续止损或超预期滑点，仅供量化研究参考，不构成任何投资建议。
