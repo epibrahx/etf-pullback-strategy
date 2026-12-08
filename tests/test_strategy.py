@@ -146,7 +146,7 @@ def test_dashboard_html_renders_structured_sections():
         watch_signals=[sig] if sig else [],
     )
     doc = render_dashboard_html([res], active_market="CN")
-    assert "ETF PULLBACK // TOP-DOWN QUANT" in doc
-    assert "主战场行业 ETF 动量榜" in doc
+    assert "ETF Pullback Scanner" in doc
+    assert "行业 ETF 动量榜" in doc
     assert "510300" in doc
     assert pos.valid is True

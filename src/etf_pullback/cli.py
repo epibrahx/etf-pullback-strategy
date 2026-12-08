@@ -202,137 +202,115 @@ def render_markdown(res: MarketScanResult) -> str:
 
 
 def _render_market_section(res: MarketScanResult) -> str:
-    mkt_label = "A 股 (CN)" if res.market == "CN" else "美股 (US)"
+    mkt_label = "A-Share (CN)" if res.market == "CN" else "US Equities (US)"
     cur = res.currency
 
-    bench_cards = []
+    bench_items = []
     for code, name, close, ma60, ok in res.benchmarks:
         diff_pct = (close / ma60 - 1.0) if ma60 else 0.0
-        badge_cls = "pill-green" if ok else "pill-red"
-        badge_txt = "> MA60 多头" if ok else "< MA60 弱势"
-        bench_cards.append(
-            f"""<div class="kpi-card">
-              <div class="kpi-top">
-                <span class="kpi-name">{html.escape(name)} <span class="mono dim">{html.escape(code)}</span></span>
-                <span class="pill {badge_cls}">{badge_txt}</span>
-              </div>
-              <div class="kpi-bot">
-                <span class="kpi-val mono">{close:.3f}</span>
-                <span class="kpi-sub mono">MA60 {ma60:.3f} ({diff_pct:+.1%})</span>
-              </div>
+        dot_cls = "dot-pos" if ok else "dot-neg"
+        bench_items.append(
+            f"""<div class="ticker-item">
+              <div class="ticker-name"><span class="dot {dot_cls}"></span>{html.escape(name)} <span class="mono dim">{html.escape(code)}</span></div>
+              <div class="ticker-nums mono"><span>{close:.3f}</span><span class="dim">MA60 {ma60:.3f} ({diff_pct:+.1%})</span></div>
             </div>"""
         )
 
     if not res.regime_bullish:
-        return f"""<section class="market-block">
-          <div class="section-head">
-            <h2>{mkt_label} <span class="mono dim">({res.as_of_date})</span></h2>
-            <span class="pill pill-red">熔断保护：全市场弱势，建议空仓/短债休息</span>
+        return f"""<section class="market-sec">
+          <div class="sec-bar">
+            <h2>{mkt_label} <span class="mono dim">{res.as_of_date}</span></h2>
+            <span class="mono neg">REGIME OFF · 全市场弱势，建议空仓或短债休息</span>
           </div>
-          <div class="kpi-grid">{"".join(bench_cards)}</div>
+          <div class="ticker-strip">{"".join(bench_items)}</div>
         </section>"""
 
     top_codes = {s.code for s in res.top_sectors}
     sector_rows = []
     for idx, s in enumerate(res.all_sectors[:10], start=1):
         is_top = s.code in top_codes
-        row_cls = "sec-row active" if is_top else "sec-row"
-        tag_cls = "pill-green" if is_top else ("pill-blue" if s.qualified else "pill-muted")
-        tag_txt = "主战场" if is_top else ("候选" if s.qualified else "过滤")
+        row_cls = "row-top" if is_top else ""
         r20_cls = "pos" if s.ret_20d >= 0 else "neg"
+        r60_cls = "pos" if s.ret_60d >= 0 else "neg"
         br_pct = min(max(int(round(s.breadth_ratio * 100)), 0), 100)
+        status_txt = '<span class="pos">ACTIVE</span>' if is_top else ('<span class="muted">CAND</span>' if s.qualified else '<span class="dim">SKIP</span>')
         sector_rows.append(
-            f"""<div class="{row_cls}">
-              <div class="sec-left">
-                <span class="rank mono">{idx:02d}</span>
-                <div>
-                  <div class="sec-name">{html.escape(s.name)} <span class="mono dim">{html.escape(s.code)}</span></div>
-                  <div class="breadth-wrap">
-                    <div class="breadth-bar"><div class="breadth-fill" style="width:{br_pct}%"></div></div>
-                    <span class="mono dim">宽度 {br_pct}%</span>
-                  </div>
-                </div>
-              </div>
-              <div class="sec-right">
-                <div class="sec-rets mono">
-                  <span class="{r20_cls}">20D {s.ret_20d:+.1%}</span>
-                  <span class="dim">60D {s.ret_60d:+.1%}</span>
-                </div>
-                <span class="pill {tag_cls}">{tag_txt}</span>
-              </div>
-            </div>"""
+            f"""<tr class="{row_cls}">
+              <td class="mono dim">{idx:02d}</td>
+              <td><span class="strong">{html.escape(s.name)}</span> <span class="mono dim">{html.escape(s.code)}</span></td>
+              <td class="mono num {r20_cls}">{s.ret_20d:+.1%}</td>
+              <td class="mono num {r60_cls}">{s.ret_60d:+.1%}</td>
+              <td class="mono num"><span class="br-line"><span style="width:{br_pct}%"></span></span> {br_pct}%</td>
+              <td class="mono num">{status_txt}</td>
+            </tr>"""
         )
 
     if not res.buy_signals:
-        buy_html = '<div class="empty-box">今日主战场龙头暂无触发「缩量回踩止跌阳线」或「威科夫弹簧收回」的右侧买点（拒绝追高，继续等待回落）。</div>'
+        buy_html = '<div class="empty-note">暂无触发「缩量回踩止跌阳线」或「威科夫弹簧收回」的右侧买点。</div>'
     else:
-        cards = []
+        rows = []
         for sig in res.buy_signals:
             p = sig.position
-            stype = "回踩次低点" if sig.signal_type == "PULLBACK_BUY" else "威科夫弹簧"
-            cards.append(
-                f"""<div class="buy-card">
-                  <div class="buy-head">
-                    <div>
-                      <div class="buy-title">{html.escape(sig.name)} <span class="mono dim">{html.escape(sig.code)}</span></div>
-                      <div class="buy-sub">{html.escape(sig.etf_name)} · RS {sig.rs_vs_etf_20d:+.1%}</div>
-                    </div>
-                    <span class="pill pill-green">{stype}</span>
+            stype = "Pullback" if sig.signal_type == "PULLBACK_BUY" else "Spring"
+            rows.append(
+                f"""<div class="signal-row">
+                  <div class="sig-id">
+                    <div class="strong">{html.escape(sig.name)} <span class="mono dim">{html.escape(sig.code)}</span></div>
+                    <div class="dim small">{html.escape(sig.etf_name)} · {stype} · RS {sig.rs_vs_etf_20d:+.1%}</div>
                   </div>
-                  <div class="buy-mid">
-                    <span class="buy-price mono">{cur}{sig.close:.2f}</span>
-                    <span class="buy-pos mono">{p.shares:,} 股 · {cur}{p.amount:,.0f} ({p.weight_pct:.0%})</span>
-                  </div>
-                  <div class="buy-risk mono">
-                    <span class="neg">硬止损 {p.stop_price:.2f} (-{p.stop_pct:.1%})</span>
-                    <span class="amber">1R保本 {p.breakeven_price:.2f}</span>
-                  </div>
+                  <div class="sig-metric mono"><span class="label">ENTRY</span><span>{cur}{sig.close:.2f}</span></div>
+                  <div class="sig-metric mono"><span class="label">STOP</span><span class="neg">{p.stop_price:.2f} (-{p.stop_pct:.1%})</span></div>
+                  <div class="sig-metric mono"><span class="label">1R BE</span><span>{p.breakeven_price:.2f}</span></div>
+                  <div class="sig-metric mono right"><span class="label">SIZE</span><span class="pos">{p.shares:,} 股 · {cur}{p.amount:,.0f} ({p.weight_pct:.0%})</span></div>
                 </div>"""
             )
-        buy_html = f'<div class="buy-grid">{"".join(cards)}</div>'
+        buy_html = f'<div class="signal-list">{"".join(rows)}</div>'
 
     if not res.watch_signals:
-        watch_html = '<div class="empty-box">暂无贴近 MA20 或前低 3.5% 以内的缩量领涨股。</div>'
+        watch_html = '<div class="empty-note">暂无贴近 MA20 或前低 3.5% 以内的缩量领涨股。</div>'
     else:
         wrows = []
         for sig in res.watch_signals:
             p = sig.position
             rs_cls = "pos" if sig.rs_vs_etf_20d >= 0 else "neg"
-            stp_cls = "" if p.valid else "neg"
+            stp_cls = "neg" if not p.valid else ""
             wrows.append(
                 f"""<tr>
-                  <td><div class="td-main">{html.escape(sig.name)} <span class="mono dim">{html.escape(sig.code)}</span></div><div class="td-sub">{html.escape(sig.etf_name)}</div></td>
+                  <td><span class="strong">{html.escape(sig.name)}</span> <span class="mono dim">{html.escape(sig.code)}</span> <span class="dim small">· {html.escape(sig.etf_name)}</span></td>
                   <td class="mono num">{sig.close:.2f}</td>
-                  <td class="mono num amber">{sig.support_level:.2f}</td>
+                  <td class="mono num">{sig.support_level:.2f}</td>
                   <td class="mono num {rs_cls}">{sig.rs_vs_etf_20d:+.1%}</td>
                   <td class="mono num muted">{sig.vol_shrink_ratio:.0%}</td>
                   <td class="mono num {stp_cls}">{p.stop_pct:.1%}</td>
-                  <td class="note {stp_cls}">{html.escape(p.note)}</td>
+                  <td class="small {stp_cls or 'muted'}">{html.escape(p.note)}</td>
                 </tr>"""
             )
-        watch_html = f"""<div class="table-wrap"><table>
-          <thead><tr><th>标的 / 主线</th><th class="num">现价</th><th class="num">关键支撑</th><th class="num">20日RS</th><th class="num">缩量比</th><th class="num">预估止损</th><th>风控状态</th></tr></thead>
+        watch_html = f"""<table>
+          <thead><tr><th>标的 / 主线</th><th class="num">现价</th><th class="num">支撑</th><th class="num">20D RS</th><th class="num">缩量比</th><th class="num">止损宽</th><th>风控备注</th></tr></thead>
           <tbody>{"".join(wrows)}</tbody>
-        </table></div>"""
+        </table>"""
 
-    return f"""<section class="market-block">
-      <div class="section-head">
-        <h2>{mkt_label} <span class="mono dim">({res.as_of_date})</span></h2>
-        <span class="pill pill-muted">本金 {cur}{res.capital:,.0f} · 单笔风险 1% ({cur}{res.capital * 0.01:,.0f}) · 上限 25%</span>
+    return f"""<section class="market-sec">
+      <div class="sec-bar">
+        <h2>{mkt_label} <span class="mono dim">{res.as_of_date}</span></h2>
+        <span class="mono dim small">CAPITAL {cur}{res.capital:,.0f} · RISK 1% ({cur}{res.capital * 0.01:,.0f}) · MAX 25%</span>
       </div>
-      <div class="kpi-grid">{"".join(bench_cards)}</div>
-      <div class="split-grid">
-        <div class="panel">
-          <div class="panel-head"><h3>主战场行业 ETF 动量榜</h3><span class="pill pill-blue">Stage 2 · 宽度 ≥60%</span></div>
-          <div class="sec-list">{"".join(sector_rows)}</div>
+      <div class="ticker-strip">{"".join(bench_items)}</div>
+      <div class="layout-2col">
+        <div class="col-left">
+          <div class="block-title"><span>行业 ETF 动量榜</span><span class="mono dim small">STAGE 2 · BREADTH ≥60%</span></div>
+          <table>
+            <thead><tr><th>#</th><th>行业 ETF</th><th class="num">20D</th><th class="num">60D</th><th class="num">宽度</th><th class="num">状态</th></tr></thead>
+            <tbody>{"".join(sector_rows)}</tbody>
+          </table>
         </div>
-        <div class="right-col">
-          <div class="panel">
-            <div class="panel-head"><h3>今日右侧确认低吸买点（尾盘 14:45 触发）</h3><span class="pill pill-green">{len(res.buy_signals)} 个可执行</span></div>
+        <div class="col-right">
+          <div class="block">
+            <div class="block-title"><span>右侧低吸买点（尾盘 14:45 确认）</span><span class="mono dim small">{len(res.buy_signals)} SIGNALS</span></div>
             {buy_html}
           </div>
-          <div class="panel">
-            <div class="panel-head"><h3>接近支撑观察池（设到价提醒，等右侧阳线）</h3><span class="pill pill-amber">{len(res.watch_signals)} 只观察中</span></div>
+          <div class="block">
+            <div class="block-title"><span>支撑位观察池（等右侧止跌阳线）</span><span class="mono dim small">{len(res.watch_signals)} WATCHING</span></div>
             {watch_html}
           </div>
         </div>
@@ -345,89 +323,64 @@ def render_dashboard_html(results: list[MarketScanResult], active_market: str = 
     as_of = results[0].as_of_date if results else datetime.now().strftime("%Y-%m-%d")
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ETF Pullback // Top-Down Quant</title>
+<title>ETF Pullback Scanner</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-  :root {{ --bg:#090d16; --surface:#111827; --surface-alt:#161f30; --border:#1f2937; --border-hi:#2e3b4e; --text:#f9fafb; --muted:#9ca3af; --dim:#6b7280; --green:#10b981; --red:#ef4444; --amber:#f59e0b; --blue:#3b82f6; }}
+  :root {{ --bg:#0c0d10; --panel:#111318; --line:#20232b; --line-hi:#313643; --text:#eceef2; --muted:#8a919e; --dim:#575e6b; --pos:#22c55e; --neg:#ef4444; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; background:var(--bg); color:var(--text); font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif; font-size:13px; line-height:1.5; }}
+  body {{ margin:0; background:var(--bg); color:var(--text); font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif; font-size:13px; line-height:1.45; -webkit-font-smoothing:antialiased; }}
   .mono {{ font-family:'JetBrains Mono',ui-monospace,monospace; font-variant-numeric:tabular-nums; }}
-  .dim {{ color:var(--dim); }} .muted {{ color:var(--muted); }} .pos {{ color:var(--green); }} .neg {{ color:var(--red); }} .amber {{ color:var(--amber); }}
-  .shell {{ max-width:1440px; margin:0 auto; padding:20px 24px 48px; display:flex; flex-direction:column; gap:24px; }}
-  .topbar {{ display:flex; flex-wrap:wrap; gap:14px; justify-content:space-between; align-items:center; padding:14px 20px; background:var(--surface); border:1px solid var(--border); border-radius:12px; }}
-  .brand {{ display:flex; align-items:center; gap:12px; }}
-  .logo {{ width:30px; height:30px; border-radius:8px; background:var(--blue); display:grid; place-items:center; font-weight:700; font-size:12px; }}
-  .brand-title {{ font-size:15px; font-weight:700; letter-spacing:.02em; }}
-  .brand-sub {{ font-size:11px; color:var(--dim); }}
-  .tabs {{ display:flex; gap:4px; padding:4px; background:var(--bg); border:1px solid var(--border); border-radius:8px; }}
-  .tab {{ text-decoration:none; color:var(--muted); padding:6px 14px; border-radius:6px; font-size:12px; font-weight:500; }}
-  .tab.active {{ background:var(--blue); color:var(--text); font-weight:600; }}
-  .btn-scan {{ text-decoration:none; background:var(--blue); color:#fff; padding:8px 16px; border-radius:8px; font-size:12px; font-weight:600; }}
-  .market-block {{ display:flex; flex-direction:column; gap:16px; }}
-  .section-head {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; }}
-  .section-head h2 {{ margin:0; font-size:17px; font-weight:700; }}
-  .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }}
-  .kpi-card {{ background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px; display:flex; flex-direction:column; gap:8px; }}
-  .kpi-top, .kpi-bot {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
-  .kpi-name {{ font-size:12px; color:var(--muted); font-weight:600; }}
-  .kpi-val {{ font-size:20px; font-weight:700; }}
-  .kpi-sub {{ font-size:11px; color:var(--dim); }}
-  .split-grid {{ display:grid; grid-template-columns:430px 1fr; gap:20px; align-items:start; }}
-  @media (max-width:1024px) {{ .split-grid {{ grid-template-columns:1fr; }} }}
-  .right-col {{ display:flex; flex-direction:column; gap:20px; min-width:0; }}
-  .panel {{ background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:18px; display:flex; flex-direction:column; gap:14px; min-width:0; }}
-  .panel-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; }}
-  .panel-head h3 {{ margin:0; font-size:15px; font-weight:700; }}
-  .pill {{ display:inline-flex; align-items:center; padding:3px 9px; border-radius:6px; font-size:11px; font-weight:600; white-space:nowrap; }}
-  .pill-green {{ background:rgba(16,185,129,.12); color:var(--green); }}
-  .pill-red {{ background:rgba(239,68,68,.12); color:var(--red); }}
-  .pill-amber {{ background:rgba(245,158,11,.12); color:var(--amber); }}
-  .pill-blue {{ background:rgba(59,130,246,.15); color:#60a5fa; }}
-  .pill-muted {{ background:var(--surface-alt); color:var(--muted); }}
-  .sec-list {{ display:flex; flex-direction:column; gap:8px; }}
-  .sec-row {{ display:flex; justify-content:space-between; align-items:center; padding:10px 12px; border-radius:8px; background:var(--bg); border:1px solid var(--border); }}
-  .sec-row.active {{ background:var(--surface-alt); border-color:var(--border-hi); }}
-  .sec-left {{ display:flex; align-items:center; gap:10px; }}
-  .rank {{ font-weight:700; color:var(--dim); width:20px; }}
-  .sec-row.active .rank {{ color:var(--blue); }}
-  .sec-name {{ font-weight:600; font-size:13px; }}
-  .breadth-wrap {{ display:flex; align-items:center; gap:8px; margin-top:3px; font-size:11px; }}
-  .breadth-bar {{ width:72px; height:5px; border-radius:99px; background:#1f2937; overflow:hidden; }}
-  .breadth-fill {{ height:100%; background:var(--green); border-radius:99px; }}
-  .sec-right {{ display:flex; align-items:center; gap:10px; }}
-  .sec-rets {{ display:flex; flex-direction:column; align-items:flex-end; font-size:11px; }}
-  .buy-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)); gap:12px; }}
-  .buy-card {{ background:var(--surface-alt); border:1px solid rgba(16,185,129,.45); border-radius:10px; padding:15px; display:flex; flex-direction:column; gap:10px; }}
-  .buy-head, .buy-mid {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
-  .buy-title {{ font-size:14px; font-weight:700; }}
-  .buy-sub {{ font-size:11px; color:var(--muted); }}
-  .buy-price {{ font-size:21px; font-weight:700; }}
-  .buy-pos {{ font-size:12px; color:var(--green); font-weight:600; }}
-  .buy-risk {{ display:flex; justify-content:space-between; padding:7px 10px; border-radius:6px; background:var(--bg); font-size:11px; font-weight:600; }}
-  .table-wrap {{ overflow-x:auto; }}
+  .dim {{ color:var(--dim); }} .muted {{ color:var(--muted); }} .pos {{ color:var(--pos); }} .neg {{ color:var(--neg); }} .strong {{ font-weight:600; }} .small {{ font-size:11px; }}
+  .wrap {{ max-width:1420px; margin:0 auto; padding:18px 24px 48px; }}
+  .hdr {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding-bottom:14px; border-bottom:1px solid var(--line); margin-bottom:22px; }}
+  .hdr-title {{ font-size:15px; font-weight:600; letter-spacing:-.01em; }}
+  .hdr-actions {{ display:flex; align-items:center; gap:16px; }}
+  .nav {{ display:flex; gap:4px; }}
+  .nav a {{ text-decoration:none; color:var(--muted); padding:5px 10px; font-size:12px; border-bottom:2px solid transparent; }}
+  .nav a.active {{ color:var(--text); border-bottom-color:var(--text); font-weight:500; }}
+  .rescan {{ text-decoration:none; color:var(--text); border:1px solid var(--line-hi); padding:5px 12px; font-size:12px; border-radius:4px; background:var(--panel); }}
+  .rescan:hover {{ border-color:var(--muted); }}
+  .market-sec {{ margin-bottom:36px; }}
+  .sec-bar {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:10px; }}
+  .sec-bar h2 {{ margin:0; font-size:14px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; }}
+  .ticker-strip {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); border-top:1px solid var(--line); border-bottom:1px solid var(--line); margin-bottom:20px; }}
+  .ticker-item {{ display:flex; justify-content:space-between; align-items:center; padding:9px 12px; border-right:1px solid var(--line); }}
+  .ticker-item:last-child {{ border-right:none; }}
+  .ticker-name {{ display:flex; align-items:center; gap:7px; font-size:12px; font-weight:500; }}
+  .ticker-nums {{ display:flex; gap:10px; font-size:12px; }}
+  .dot {{ width:6px; height:6px; border-radius:50%; display:inline-block; }}
+  .dot-pos {{ background:var(--pos); }} .dot-neg {{ background:var(--neg); }}
+  .layout-2col {{ display:grid; grid-template-columns:440px 1fr; gap:28px; align-items:start; }}
+  @media (max-width:1060px) {{ .layout-2col {{ grid-template-columns:1fr; }} }}
+  .col-right {{ display:flex; flex-direction:column; gap:26px; min-width:0; }}
+  .block-title {{ display:flex; justify-content:space-between; align-items:baseline; padding-bottom:8px; border-bottom:1px solid var(--line-hi); margin-bottom:8px; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.03em; }}
   table {{ width:100%; border-collapse:collapse; }}
-  th {{ text-align:left; font-size:11px; color:var(--dim); font-weight:600; padding:8px 10px; background:var(--bg); border-bottom:1px solid var(--border); }}
-  td {{ padding:10px; border-bottom:1px solid var(--border); vertical-align:middle; }}
+  th {{ text-align:left; font-size:11px; font-weight:500; color:var(--dim); padding:6px 8px; border-bottom:1px solid var(--line); }}
+  td {{ padding:8px; border-bottom:1px solid var(--line); vertical-align:middle; }}
   th.num, td.num {{ text-align:right; }}
-  .td-main {{ font-weight:600; }} .td-sub {{ font-size:11px; color:var(--dim); }} .note {{ font-size:12px; color:var(--muted); }}
-  .empty-box {{ padding:16px; border-radius:8px; background:var(--bg); border:1px dashed var(--border); color:var(--muted); }}
+  tr.row-top td {{ background:rgba(255,255,255,.02); }}
+  .br-line {{ display:inline-block; width:44px; height:2px; background:var(--line-hi); vertical-align:middle; margin-right:4px; }}
+  .br-line span {{ display:block; height:100%; background:var(--pos); }}
+  .signal-list {{ display:flex; flex-direction:column; border-top:1px solid var(--line); }}
+  .signal-row {{ display:grid; grid-template-columns:1.6fr 1fr 1.2fr .9fr 1.5fr; gap:12px; align-items:center; padding:11px 12px; border-bottom:1px solid var(--line); border-left:2px solid var(--pos); background:rgba(34,197,94,.03); }}
+  @media (max-width:860px) {{ .signal-row {{ grid-template-columns:1fr 1fr; }} }}
+  .sig-metric {{ display:flex; flex-direction:column; gap:2px; font-size:12px; }}
+  .sig-metric.right {{ text-align:right; }}
+  .sig-metric .label {{ font-size:10px; color:var(--dim); }}
+  .empty-note {{ padding:14px 0; color:var(--muted); font-size:12px; border-bottom:1px solid var(--line); }}
 </style></head><body>
-<div class="shell">
-  <header class="topbar">
-    <div class="brand">
-      <div class="logo mono">EP</div>
-      <div>
-        <div class="brand-title">ETF PULLBACK // TOP-DOWN QUANT</div>
-        <div class="brand-sub">Weinstein Stage 2 + Dual Momentum + O'Neil RS + Wyckoff Pullback</div>
-      </div>
+<div class="wrap">
+  <header class="hdr">
+    <div class="hdr-title">ETF Pullback Scanner <span class="mono dim small">· Stage 2 + Pullback / Spring</span></div>
+    <div class="hdr-actions">
+      <nav class="nav">
+        <a class="{'active' if active_market=='ALL' else ''}" href="/?m=ALL">ALL</a>
+        <a class="{'active' if active_market=='CN' else ''}" href="/?m=CN">CN</a>
+        <a class="{'active' if active_market=='US' else ''}" href="/?m=US">US</a>
+      </nav>
+      <a class="rescan mono" href="/?m={html.escape(active_market)}&refresh=1">RESCAN {html.escape(as_of)}</a>
     </div>
-    <nav class="tabs">
-      <a class="tab {'active' if active_market=='ALL' else ''}" href="/?m=ALL">全部 (CN+US)</a>
-      <a class="tab {'active' if active_market=='CN' else ''}" href="/?m=CN">A 股 (CN)</a>
-      <a class="tab {'active' if active_market=='US' else ''}" href="/?m=US">美股 (US)</a>
-    </nav>
-    <a class="btn-scan" href="/?m={html.escape(active_market)}&refresh=1">↻ 立即重新扫描 ({html.escape(as_of)})</a>
   </header>
   {sections_html}
 </div>
