@@ -123,3 +123,30 @@ def test_wyckoff_spring_buy():
     assert sig is not None
     assert sig.signal_type == "SPRING_BUY"
     assert sig.position.valid is True
+
+
+def test_dashboard_html_renders_structured_sections():
+    from etf_pullback.cli import MarketScanResult, render_dashboard_html
+
+    sec = SectorEval("512800", "银行ETF", 0.90, 0.89, 0.876, 0.012, 0.078, 0.045, True, 1.0, True)
+    pos = calculate_position(13.63, 13.40, capital=500_000, lot_size=100)
+    sig = evaluate_stock_in_sector(
+        "600919", "江苏银行", _make_uptrend_df(80, start=10.0, step=0.05), sec, capital=500_000, lot_size=100
+    )
+    res = MarketScanResult(
+        market="CN",
+        as_of_date="2026-12-08",
+        capital=500_000.0,
+        currency="¥",
+        regime_bullish=True,
+        benchmarks=[("510300", "沪深300ETF", 4.088, 4.252, False)],
+        all_sectors=[sec],
+        top_sectors=[sec],
+        buy_signals=[],
+        watch_signals=[sig] if sig else [],
+    )
+    doc = render_dashboard_html([res], active_market="CN")
+    assert "ETF PULLBACK // TOP-DOWN QUANT" in doc
+    assert "主战场行业 ETF 动量榜" in doc
+    assert "510300" in doc
+    assert pos.valid is True
