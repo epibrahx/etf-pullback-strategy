@@ -215,12 +215,13 @@ def test_30m_trigger_evaluation():
     from etf_pullback.strategy import evaluate_30m_trigger
 
     df30 = _make_uptrend_df(30, start=20.0, step=0.05, vol=200_000.0)
-    # Last 30m bar: bullish candle above 30m MA20 with 1.5x volume
+    # Last 30m bar: bullish candle above both prev close and 30m MA20 with 1.5x volume
     ma20 = float(df30["close"].iloc[-20:].mean())
-    df30.loc[29, "open"] = ma20 * 0.995
-    df30.loc[29, "close"] = ma20 * 1.015
-    df30.loc[29, "high"] = ma20 * 1.018
-    df30.loc[29, "low"] = ma20 * 0.992
+    ref = max(ma20, float(df30.loc[28, "close"]))
+    df30.loc[29, "open"] = ref * 0.995
+    df30.loc[29, "close"] = ref * 1.015
+    df30.loc[29, "high"] = ref * 1.018
+    df30.loc[29, "low"] = ref * 0.992
     df30.loc[29, "volume"] = 300_000.0
     sig = evaluate_30m_trigger(df30)
     assert sig is not None
