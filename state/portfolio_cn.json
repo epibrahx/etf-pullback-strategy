@@ -1,0 +1,59 @@
+{
+  "market": "CN",
+  "currency": "¥",
+  "initial_capital": 500000.0,
+  "cash": 259820.0,
+  "lot_size": 100,
+  "last_run_date": "2026-12-08",
+  "realized_pnl": 0.0,
+  "positions": [
+    {
+      "code": "601225",
+      "name": "陕西煤业",
+      "etf_code": "512890",
+      "etf_name": "红利低波ETF",
+      "entry_date": "2026-12-08",
+      "entry_price": 28.52,
+      "shares": 2500,
+      "initial_stop": 26.526049999999998,
+      "current_stop": 26.526049999999998,
+      "breakeven_price": 30.51395,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 28.52,
+      "highest_close": 28.52
+    },
+    {
+      "code": "603259",
+      "name": "药明康德",
+      "etf_code": "512010",
+      "etf_name": "医药ETF",
+      "entry_date": "2026-12-08",
+      "entry_price": 155.92,
+      "shares": 500,
+      "initial_stop": 146.568,
+      "current_stop": 146.568,
+      "breakeven_price": 165.27199999999996,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 155.92,
+      "highest_close": 155.92
+    },
+    {
+      "code": "002422",
+      "name": "科伦药业",
+      "etf_code": "512010",
+      "etf_name": "医药ETF",
+      "entry_date": "2026-12-08",
+      "entry_price": 45.46,
+      "shares": 2000,
+      "initial_stop": 43.0445,
+      "current_stop": 43.0445,
+      "breakeven_price": 47.8755,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 45.46,
+      "highest_close": 45.46
+    }
+  ]
+}

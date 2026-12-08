@@ -1,13 +1,21 @@
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from etf_pullback.data import fetch_cn_batch, fetch_us_batch
+from etf_pullback.decision import (
+    DecisionRecord,
+    PortfolioState,
+    load_recent_decisions,
+    render_journal_markdown,
+    run_decision_cycle,
+)
 from etf_pullback.strategy import (
     SectorEval,
     StockSignal,
@@ -30,6 +38,7 @@ class MarketScanResult:
     top_sectors: list[SectorEval]
     buy_signals: list[StockSignal]
     watch_signals: list[StockSignal]
+    quotes: dict[str, Any] = field(default_factory=dict, repr=False)
 
 
 def run_market_scan(market: str, capital: float | None = None, top_n: int = 4) -> MarketScanResult:
@@ -114,6 +123,7 @@ def run_market_scan(market: str, capital: float | None = None, top_n: int = 4) -
         top_sectors=top_sectors,
         buy_signals=buy_signals,
         watch_signals=watch_signals,
+        quotes=dfs,
     )
 
 
@@ -201,7 +211,79 @@ def render_markdown(res: MarketScanResult) -> str:
     return "\n".join(lines)
 
 
-def _render_market_section(res: MarketScanResult) -> str:
+def _render_ledger_block(state: PortfolioState | None, recent: list[DecisionRecord]) -> str:
+    if state is None:
+        return ""
+    cur = state.currency
+    unrealized = sum(p.unrealized_pnl for p in state.positions)
+    eq_cls = "pos" if state.total_equity >= state.initial_capital else "neg"
+    un_cls = "pos" if unrealized >= 0 else "neg"
+    re_cls = "pos" if state.realized_pnl >= 0 else "neg"
+
+    if not state.positions:
+        pos_html = '<div class="empty-note">当前无自动持仓。</div>'
+    else:
+        prows = []
+        for p in state.positions:
+            p_cls = "pos" if p.unrealized_pnl >= 0 else "neg"
+            be_txt = "已保本" if p.breakeven_moved else f"{p.breakeven_price:.2f}"
+            prows.append(
+                f"""<tr>
+                  <td><span class="strong">{html.escape(p.name)}</span> <span class="mono dim">{html.escape(p.code)}</span> <span class="dim small">· {html.escape(p.etf_name)}</span></td>
+                  <td class="mono num">{p.entry_price:.2f}</td>
+                  <td class="mono num">{p.last_price:.2f}</td>
+                  <td class="mono num">{p.shares:,}</td>
+                  <td class="mono num neg">{p.current_stop:.2f}</td>
+                  <td class="mono num muted">{be_txt}</td>
+                  <td class="mono num {p_cls}">{cur}{p.unrealized_pnl:+,.0f}</td>
+                </tr>"""
+            )
+        pos_html = f"""<table>
+          <thead><tr><th>持仓标的</th><th class="num">成本</th><th class="num">现价</th><th class="num">股数</th><th class="num">当前止损</th><th class="num">1R触发</th><th class="num">浮盈</th></tr></thead>
+          <tbody>{"".join(prows)}</tbody>
+        </table>"""
+
+    if not recent:
+        log_html = '<div class="empty-note">暂无自动决策记录。</div>'
+    else:
+        lrows = []
+        for r in recent[:12]:
+            act_cls = "pos" if r.action == "BUY" else ("neg" if r.action.startswith("SELL") else "muted")
+            pnl_txt = f"{cur}{r.pnl:+,.0f}" if r.pnl != 0 else "-"
+            pnl_cls = "pos" if r.pnl > 0 else ("neg" if r.pnl < 0 else "dim")
+            lrows.append(
+                f"""<tr>
+                  <td class="mono dim small">{html.escape(r.date)}</td>
+                  <td class="mono {act_cls}">{html.escape(r.action)}</td>
+                  <td><span class="strong">{html.escape(r.name)}</span> <span class="mono dim">{html.escape(r.code)}</span></td>
+                  <td class="mono num">{r.price:.2f}</td>
+                  <td class="mono num">{r.shares:,}</td>
+                  <td class="mono num {pnl_cls}">{pnl_txt}</td>
+                  <td class="small muted">{html.escape(r.reason)}</td>
+                </tr>"""
+            )
+        log_html = f"""<table>
+          <thead><tr><th>日期</th><th>动作</th><th>标的</th><th class="num">成交价</th><th class="num">股数</th><th class="num">盈亏</th><th>决策依据</th></tr></thead>
+          <tbody>{"".join(lrows)}</tbody>
+        </table>"""
+
+    return f"""<div class="ledger-wrap">
+      <div class="block-title">
+        <span>自动决策账本与操作流水</span>
+        <span class="mono small">EQUITY <span class="{eq_cls}">{cur}{state.total_equity:,.0f}</span> · CASH {cur}{state.cash:,.0f} · REALIZED <span class="{re_cls}">{cur}{state.realized_pnl:+,.0f}</span> · UNREALIZED <span class="{un_cls}">{cur}{unrealized:+,.0f}</span></span>
+      </div>
+      <div class="layout-2col">
+        <div>{pos_html}</div>
+        <div>{log_html}</div>
+      </div>
+    </div>"""
+
+
+def _render_market_section(
+    res: MarketScanResult,
+    state: PortfolioState | None = None,
+    recent_decisions: list[DecisionRecord] | None = None,
+) -> str:
     mkt_label = "A-Share (CN)" if res.market == "CN" else "US Equities (US)"
     cur = res.currency
 
@@ -315,11 +397,24 @@ def _render_market_section(res: MarketScanResult) -> str:
           </div>
         </div>
       </div>
+      {_render_ledger_block(state, recent_decisions or [])}
     </section>"""
 
 
-def render_dashboard_html(results: list[MarketScanResult], active_market: str = "ALL") -> str:
-    sections_html = "".join(_render_market_section(r) for r in results)
+def render_dashboard_html(
+    results: list[MarketScanResult],
+    active_market: str = "ALL",
+    ledgers: dict[str, tuple[PortfolioState, list[DecisionRecord]]] | None = None,
+) -> str:
+    ledger_map = ledgers or {}
+    sections_html = "".join(
+        _render_market_section(
+            r,
+            state=ledger_map.get(r.market, (None, []))[0],
+            recent_decisions=ledger_map.get(r.market, (None, []))[1],
+        )
+        for r in results
+    )
     as_of = results[0].as_of_date if results else datetime.now().strftime("%Y-%m-%d")
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -369,6 +464,7 @@ def render_dashboard_html(results: list[MarketScanResult], active_market: str = 
   .sig-metric.right {{ text-align:right; }}
   .sig-metric .label {{ font-size:10px; color:var(--dim); }}
   .empty-note {{ padding:14px 0; color:var(--muted); font-size:12px; border-bottom:1px solid var(--line); }}
+  .ledger-wrap {{ margin-top:26px; padding-top:18px; border-top:1px solid var(--line-hi); }}
 </style></head><body>
 <div class="wrap">
   <header class="hdr">
@@ -387,23 +483,32 @@ def render_dashboard_html(results: list[MarketScanResult], active_market: str = 
 </body></html>"""
 
 
-def serve_dashboard(report_dir: Path, port: int = 8000) -> None:
+def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None:
     """Zero-dependency HTTP dashboard for local or InstaBox (boxd) hosting."""
     lock = threading.Lock()
     cache: dict[str, MarketScanResult] = {}
 
-    def get_results(mkt: str, force: bool = False) -> list[MarketScanResult]:
+    def get_results(mkt: str, force: bool = False) -> tuple[list[MarketScanResult], dict[str, tuple[PortfolioState, list[DecisionRecord]]]]:
         targets = ["CN", "US"] if mkt == "ALL" else [mkt]
         report_dir.mkdir(parents=True, exist_ok=True)
         out: list[MarketScanResult] = []
+        ledgers: dict[str, tuple[PortfolioState, list[DecisionRecord]]] = {}
         with lock:
             for m in targets:
                 if force or m not in cache:
                     res = run_market_scan(m)
                     cache[m] = res
                     (report_dir / f"latest_{m.lower()}.md").write_text(render_markdown(res), encoding="utf-8")
-                out.append(cache[m])
-        return out
+                    state, _ = run_decision_cycle(res, state_dir=state_dir)
+                    recent = load_recent_decisions(state_dir / f"decisions_{m.lower()}.jsonl", limit=15)
+                    (report_dir / f"journal_{m.lower()}.md").write_text(render_journal_markdown(state, recent), encoding="utf-8")
+                else:
+                    res = cache[m]
+                    state, _ = run_decision_cycle(res, state_dir=state_dir)
+                    recent = load_recent_decisions(state_dir / f"decisions_{m.lower()}.jsonl", limit=15)
+                out.append(res)
+                ledgers[m] = (state, recent)
+        return out, ledgers
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -416,8 +521,8 @@ def serve_dashboard(report_dir: Path, port: int = 8000) -> None:
             mkt = qs.get("m", ["ALL"])[0].upper()
             if mkt not in ("ALL", "CN", "US"):
                 mkt = "ALL"
-            results = get_results(mkt, force=force)
-            self._send(200, "text/html; charset=utf-8", render_dashboard_html(results, active_market=mkt))
+            results, ledgers = get_results(mkt, force=force)
+            self._send(200, "text/html; charset=utf-8", render_dashboard_html(results, active_market=mkt, ledgers=ledgers))
 
         def _send(self, code: int, ctype: str, body: str) -> None:
             raw = body.encode("utf-8")
@@ -436,16 +541,18 @@ def serve_dashboard(report_dir: Path, port: int = 8000) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Top-Down ETF Momentum + Stock Pullback Scanner")
+    parser = argparse.ArgumentParser(description="Top-Down ETF Momentum + Stock Pullback Scanner & Decision Ledger")
     parser.add_argument("--market", choices=["cn", "us", "all"], default="all", help="Market to scan")
     parser.add_argument("--capital", type=float, default=None, help="Total account capital")
     parser.add_argument("--top-n", type=int, default=4, help="Number of top Stage-2 ETFs to penetrate")
     parser.add_argument("--out-dir", type=Path, default=Path("reports"), help="Output directory for markdown reports")
+    parser.add_argument("--state-dir", type=Path, default=Path("state"), help="Directory for portfolio ledger and decision logs")
+    parser.add_argument("--no-decide", action="store_true", help="Skip autonomous portfolio decision step")
     parser.add_argument("--serve", type=int, default=None, metavar="PORT", help="Run live HTTP dashboard on PORT")
     args = parser.parse_args()
 
     if args.serve is not None:
-        serve_dashboard(args.out_dir, port=args.serve)
+        serve_dashboard(args.out_dir, args.state_dir, port=args.serve)
         return
 
     markets = ["CN", "US"] if args.market == "all" else [args.market.upper()]
@@ -458,6 +565,15 @@ def main() -> None:
         out_file.write_text(md, encoding="utf-8")
         print(md)
         print(f"\n[Saved] {out_file}\n")
+
+        if not args.no_decide:
+            state, new_recs = run_decision_cycle(res, state_dir=args.state_dir)
+            recent = load_recent_decisions(args.state_dir / f"decisions_{m.lower()}.jsonl", limit=20)
+            journal_md = render_journal_markdown(state, recent)
+            journal_file = args.out_dir / f"journal_{m.lower()}.md"
+            journal_file.write_text(journal_md, encoding="utf-8")
+            print(journal_md)
+            print(f"\n[Decision Cycle] {len(new_recs)} new ops | [Saved] {journal_file}\n")
 
 
 if __name__ == "__main__":

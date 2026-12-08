@@ -150,3 +150,62 @@ def test_dashboard_html_renders_structured_sections():
     assert "行业 ETF 动量榜" in doc
     assert "510300" in doc
     assert pos.valid is True
+
+
+def test_autonomous_decision_lifecycle(tmp_path):
+    from etf_pullback.cli import MarketScanResult
+    from etf_pullback.decision import load_recent_decisions, run_decision_cycle
+    from etf_pullback.strategy import StockSignal
+
+    # Day 1: Trigger BUY on 603259
+    pos_plan = calculate_position(entry_price=100.0, local_low=96.0, capital=500_000, lot_size=100)
+    sig = StockSignal(
+        code="603259", name="药明康德", etf_code="512010", etf_name="医药ETF",
+        signal_type="PULLBACK_BUY", close=100.0, ma20=98.0, ma60=90.0,
+        ret_20d=0.06, ret_60d=0.15, rs_vs_etf_20d=0.04, vol_shrink_ratio=0.42,
+        support_level=98.0, position=pos_plan,
+    )
+    etf_up = _make_uptrend_df(65, start=0.35, step=0.002)
+    scan1 = MarketScanResult(
+        market="CN", as_of_date="2026-12-08", capital=500_000.0, currency="¥",
+        regime_bullish=True, benchmarks=[], all_sectors=[], top_sectors=[],
+        buy_signals=[sig], watch_signals=[], quotes={"512010": etf_up},
+    )
+    state, recs1 = run_decision_cycle(scan1, state_dir=tmp_path)
+    assert len(state.positions) == 1
+    assert recs1[0].action == "BUY"
+    assert recs1[0].shares == 900  # 5000 / 5.44% = 91,911 -> 900 shares
+
+    # Idempotency on same trading day
+    state_dup, recs_dup = run_decision_cycle(scan1, state_dir=tmp_path)
+    assert recs_dup == []
+    assert len(state_dup.positions) == 1
+
+    # Day 2: Price surges to 122 (+22% above MA20=100) -> SELL_CLIMAX_HALF + MOVE_STOP_BE
+    stock_surge = _make_uptrend_df(25, start=95.0, step=0.2)
+    stock_surge["close"] = 100.0
+    stock_surge.loc[24, "close"] = 122.0
+    scan2 = MarketScanResult(
+        market="CN", as_of_date="2026-12-09", capital=500_000.0, currency="¥",
+        regime_bullish=True, benchmarks=[], all_sectors=[], top_sectors=[],
+        buy_signals=[], watch_signals=[], quotes={"603259": stock_surge, "512010": etf_up},
+    )
+    state2, recs2 = run_decision_cycle(scan2, state_dir=tmp_path)
+    actions2 = {r.action for r in recs2}
+    assert "SELL_CLIMAX_HALF" in actions2
+    assert "MOVE_STOP_BE" in actions2
+    assert state2.positions[0].shares == 500  # 900 - 400 (half of 9 lots)
+    assert state2.positions[0].current_stop == 100.0
+
+    # Day 3: Price drops below breakeven stop (99.0 <= 100.0) -> SELL_STOP
+    stock_drop = stock_surge.copy()
+    stock_drop.loc[24, "close"] = 99.0
+    scan3 = MarketScanResult(
+        market="CN", as_of_date="2026-12-10", capital=500_000.0, currency="¥",
+        regime_bullish=True, benchmarks=[], all_sectors=[], top_sectors=[],
+        buy_signals=[], watch_signals=[], quotes={"603259": stock_drop, "512010": etf_up},
+    )
+    state3, recs3 = run_decision_cycle(scan3, state_dir=tmp_path)
+    assert recs3[0].action == "SELL_STOP"
+    assert state3.positions == []
+    assert len(load_recent_decisions(tmp_path / "decisions_cn.jsonl", limit=10)) >= 4
