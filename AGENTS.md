@@ -30,11 +30,13 @@
 - `src/etf_pullback/universe.py` — Fixed non-overlapping sector ETFs + core liquid holdings for `CN` (24 sectors) and `US` (16 sectors).
 - `src/etf_pullback/data.py` — Resilient market data fetchers:
   - `CN` daily: Eastmoney (`akshare`) with automatic circuit-breaker fallback to Sina (`scale=240`) and Tencent (`fqkline`).
-  - `CN` 30m: Sina (`scale=30`), fetched **only** for daily `buy_signals + watch_signals` to avoid rate limits.
+  - `CN` 30m: Sina (`scale=30`), fetched **only** for daily `buy_signals + watch_signals` (and on-demand in `/api/stock`) to avoid rate limits.
+  - `CN`/`US` live snapshot: `fetch_live_prices` (~100ms batch quote via Tencent `qt.gtimg.cn` for CN) used on dashboard loads to sync real-time PnL.
   - `US` daily & 30m: `yfinance` batch download.
 - `src/etf_pullback/strategy.py` — Pure strategy math: `evaluate_etf`, `evaluate_stock_in_sector`, `evaluate_30m_trigger`, `calculate_position`.
-- `src/etf_pullback/decision.py` — Portfolio state machine (`portfolio_<mkt>.json`), append-only audit log (`decisions_<mkt>.jsonl`), and markdown journal renderer.
-- `src/etf_pullback/cli.py` — CLI entrypoint (`etf-scan`), Markdown report generator, and zero-dependency HTTP terminal dashboard (`--serve 8000`, minimalist hairline dark UI).
+- `src/etf_pullback/decision.py` — Portfolio state machine (`portfolio_<mkt>.json`), append-only audit log (`decisions_<mkt>.jsonl`), `sync_positions_live_prices`, and markdown journal renderer.
+- `src/etf_pullback/cli.py` — CLI entrypoint (`etf-scan`), 3-band funnel terminal dashboard (`--serve 8000`), `/api/stock` JSON endpoint, and slide-over SVG K-line/marker Inspector.
+- `.github/workflows/` — `daily_scan.yml` (market close scan & ledger commit) and `wake_instabox.yml` (pre-close cron wake & refresh).
 - `tests/test_strategy.py` — Pytest suite (7 unit tests covering sizing, breadth, pullback, spring, HTML rendering, decision lifecycle, and 30m trigger).
 - `design/dashboard.pen` — `pen.dev` design artifact.
 - `docs/` — [`SOP.md`](./docs/SOP.md) and [`CONVERSATION_ARCHIVE.md`](./docs/CONVERSATION_ARCHIVE.md).
