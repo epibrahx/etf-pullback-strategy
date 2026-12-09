@@ -252,3 +252,35 @@ def test_30m_trigger_evaluation():
     sig_weak = evaluate_30m_trigger(df30_weak)
     assert sig_weak is not None
     assert sig_weak.ready is False
+
+
+def test_joinquant_script_compiles_and_runs_with_mock_api():
+    import importlib.util
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    fake_jq = ModuleType("jqdata")
+    fake_jq.run_daily = lambda *a, **kw: None
+    fake_jq.set_benchmark = lambda *a, **kw: None
+    fake_jq.set_option = lambda *a, **kw: None
+    fake_jq.set_order_cost = lambda *a, **kw: None
+    fake_jq.OrderCost = lambda **kw: None
+    fake_jq.log = SimpleNamespace(set_level=lambda *a: None)
+    fake_jq.g = SimpleNamespace()
+    fake_jq.attribute_history = lambda *a, **kw: None
+    fake_jq.get_bars = lambda *a, **kw: None
+    fake_jq.order = lambda *a, **kw: None
+    fake_jq.order_target = lambda *a, **kw: None
+    sys.modules["jqdata"] = fake_jq
+
+    spec = importlib.util.spec_from_file_location("joinquant_strategy", "scripts/joinquant_strategy.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert mod.jq_code("512480") == "512480.XSHG"
+    assert mod.jq_code("300308") == "300308.XSHE"
+    ctx = SimpleNamespace(portfolio=SimpleNamespace(positions={}, total_value=500000.0, available_cash=500000.0))
+    mod.initialize(ctx)
+    mod.pre_market_scan(ctx)
+    mod.tail_trade(ctx)
