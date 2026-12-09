@@ -18,10 +18,10 @@ import numpy as np
 
 # === 策略模式开关 ===
 MODE = "baseline"  # "baseline" | "range_filter" | "m30_volume_price"
-RISK_PER_TRADE = 0.01
-MAX_POS_PCT = 0.25
-MAX_POSITIONS = 5
-MAX_SECTOR_PCT = 0.40
+RISK_PER_TRADE = 0.015
+MAX_POS_PCT = 0.50
+MAX_POSITIONS = 99
+MAX_SECTOR_PCT = 1.00
 MAX_STOP_PCT = 0.07
 STOP_BUFFER = 0.015
 

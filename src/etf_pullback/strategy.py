@@ -65,13 +65,13 @@ def calculate_position(
     entry_price: float,
     local_low: float,
     capital: float = 500_000.0,
-    risk_per_trade: float = 0.01,
-    max_pos_pct: float = 0.25,
+    risk_per_trade: float = 0.015,
+    max_pos_pct: float = 0.50,
     stop_buffer: float = 0.015,
     max_stop_pct: float = 0.07,
     lot_size: int = 100,
 ) -> PositionPlan:
-    """Turtle risk-parity sizing: cap loss at 1% of total capital, reject stops > 7%."""
+    """Turtle risk-parity sizing: cap loss at 1.5% of equity, 50% stock black-swan cap, reject stops > 7%."""
     stop_price = local_low * (1.0 - stop_buffer)
     stop_pct = (entry_price - stop_price) / entry_price if entry_price > 0 else 0.0
     breakeven_price = entry_price * (1.0 + max(stop_pct, 0.0))
@@ -90,7 +90,7 @@ def calculate_position(
     shares = lots * lot_size
     actual_amount = shares * entry_price
     weight_pct = actual_amount / capital if capital > 0 else 0.0
-    note = "按25%单票上限封顶" if raw_amount > capital * max_pos_pct else "标准1%本金风险定仓"
+    note = f"按{max_pos_pct:.0%}个股安全阀封顶" if raw_amount > capital * max_pos_pct else f"标准{risk_per_trade:.1%}本金风险定仓"
     return PositionPlan(
         entry_price=entry_price,
         local_low=local_low,

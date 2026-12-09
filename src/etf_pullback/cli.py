@@ -144,7 +144,7 @@ def render_markdown(res: MarketScanResult) -> str:
     lines = [
         f"# {mkt_label} ETF 顺势定位 + 个股回踩低吸日报 ({res.as_of_date})",
         "",
-        f"> 测算总资金：`{cur}{res.capital:,.0f}` | 单笔最大本金风险：`1% ({cur}{res.capital * 0.01:,.0f})` | 单票仓位上限：`25%`",
+        f"> 测算总资金：`{cur}{res.capital:,.0f}` | 单笔最大本金风险：`1.5% ({cur}{res.capital * 0.015:,.0f})` | 个股安全阀：`50%` (无行业/只数限制)",
         "",
         "## 1. 大盘宽基绝对动量开关",
         "",
@@ -506,7 +506,7 @@ def _render_market_section(
     return f"""<section class="market-sec">
       <div class="sec-bar">
         <h2>{mkt_label} <span class="mono dim">{res.as_of_date}</span></h2>
-        <span class="mono dim small">CAPITAL {cur}{res.capital:,.0f} · RISK 1% ({cur}{res.capital * 0.01:,.0f}) · MAX 25%</span>
+        <span class="mono dim small">CAPITAL {cur}{res.capital:,.0f} · RISK 1.5% ({cur}{res.capital * 0.015:,.0f}) · MAX 50%</span>
       </div>
       <div class="ticker-strip">{"".join(bench_items)}</div>
       <div class="band">

@@ -24,13 +24,18 @@ def _make_uptrend_df(n: int = 80, start: float = 10.0, step: float = 0.08, vol: 
 
 
 def test_turtle_position_sizing_and_7pct_cap():
-    # 500k capital, 1% risk = 5,000 RMB. Entry 20.0, local_low 19.5 -> stop = 19.5 * 0.985 = 19.2075 (stop_pct ~ 3.9625%)
+    # 500k capital, 1.5% risk = 7,500 RMB. Entry 20.0, local_low 19.5 -> stop_pct ~ 3.9625%
     plan = calculate_position(entry_price=20.0, local_low=19.5, capital=500_000, lot_size=100)
     assert plan.valid is True
     assert 0.039 < plan.stop_pct < 0.041
-    # Target ~126k -> capped by 25% = 125,000 -> 6,200 shares (62 lots)
-    assert plan.shares == 6200
-    assert plan.weight_pct <= 0.25
+    # Target ~189,274 -> 9,400 shares (~37.6%, under 50% safety cap)
+    assert plan.shares == 9400
+    assert plan.weight_pct <= 0.50
+
+    # Extremely tight stop still respects 50% black-swan cap
+    tight = calculate_position(entry_price=20.0, local_low=19.9, capital=500_000, lot_size=100)
+    assert tight.valid is True
+    assert tight.weight_pct <= 0.50
 
     # Wide stop (>7%) must be rejected to prevent chasing extended rebounds
     wide = calculate_position(entry_price=20.0, local_low=18.5, capital=500_000, lot_size=100)
@@ -182,7 +187,7 @@ def test_autonomous_decision_lifecycle(tmp_path):
     state, recs1 = run_decision_cycle(scan1, state_dir=tmp_path)
     assert len(state.positions) == 1
     assert recs1[0].action == "BUY"
-    assert recs1[0].shares == 900  # 5000 / 5.44% = 91,911 -> 900 shares
+    assert recs1[0].shares == 1300  # 500k * 1.5% / 5.44% = 137,867 -> 1,300 shares
 
     # Idempotency on same trading day, while still syncing mark-to-market latest price
     stock_intraday = _make_uptrend_df(25, start=95.0, step=0.2)
@@ -196,7 +201,7 @@ def test_autonomous_decision_lifecycle(tmp_path):
     assert recs_dup == []
     assert len(state_dup.positions) == 1
     assert state_dup.positions[0].last_price == 104.0
-    assert state_dup.positions[0].unrealized_pnl == (104.0 - 100.0) * 900
+    assert state_dup.positions[0].unrealized_pnl == (104.0 - 100.0) * 1300
     assert abs(state_dup.positions[0].unrealized_pnl_pct - 0.04) < 1e-6
 
     # Day 2: Price surges to 122 (+22% above MA20=100) -> SELL_CLIMAX_HALF + MOVE_STOP_BE
@@ -212,7 +217,7 @@ def test_autonomous_decision_lifecycle(tmp_path):
     actions2 = {r.action for r in recs2}
     assert "SELL_CLIMAX_HALF" in actions2
     assert "MOVE_STOP_BE" in actions2
-    assert state2.positions[0].shares == 500  # 900 - 400 (half of 9 lots)
+    assert state2.positions[0].shares == 700  # 1300 - 600 (half of 13 lots)
     assert state2.positions[0].current_stop == 100.0
 
     # Day 3: Price drops below breakeven stop (99.0 <= 100.0) -> SELL_STOP

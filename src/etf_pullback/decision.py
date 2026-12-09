@@ -168,8 +168,8 @@ def run_decision_cycle(
     scan_res: Any,
     state_dir: Path,
     force: bool = False,
-    max_positions: int = 5,
-    max_sector_pct: float = 0.40,
+    max_positions: int = 99,
+    max_sector_pct: float = 1.00,
 ) -> tuple[PortfolioState, list[DecisionRecord]]:
     """Execute daily autonomous exit/stop-management/entry decisions and persist ledger + audit log."""
     mkt = scan_res.market.lower()
