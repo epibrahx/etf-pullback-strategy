@@ -318,6 +318,9 @@ def _render_ledger_block(market: str, state: PortfolioState | None, recent: list
         return ""
     cur = state.currency
     unrealized = sum(p.unrealized_pnl for p in state.positions)
+    cost_basis = sum(p.entry_price * p.shares for p in state.positions)
+    unrealized_pct = (unrealized / cost_basis) if cost_basis > 0 else 0.0
+    total_ret = (state.total_equity / state.initial_capital - 1.0) if state.initial_capital > 0 else 0.0
     eq_cls = "pos" if state.total_equity >= state.initial_capital else "neg"
     un_cls = "pos" if unrealized >= 0 else "neg"
     re_cls = "pos" if state.realized_pnl >= 0 else "neg"
@@ -327,21 +330,22 @@ def _render_ledger_block(market: str, state: PortfolioState | None, recent: list
     else:
         prows = []
         for p in state.positions:
-            p_cls = "pos" if p.unrealized_pnl >= 0 else "neg"
+            px = p.last_price if p.last_price > 0 else p.entry_price
+            p_cls = "pos" if p.unrealized_pnl > 0 else ("neg" if p.unrealized_pnl < 0 else "muted")
             be_txt = "已保本" if p.breakeven_moved else f"{p.breakeven_price:.2f}"
             prows.append(
                 f"""<tr class="clickable-row" data-market="{market}" data-code="{html.escape(p.code)}">
                   <td><span class="strong">{html.escape(p.name)}</span> <span class="mono dim">{html.escape(p.code)}</span> <span class="dim small">· {html.escape(p.etf_name)}</span></td>
-                  <td class="mono num">{p.entry_price:.2f}</td>
-                  <td class="mono num">{p.last_price:.2f}</td>
+                  <td class="mono num muted">{p.entry_price:.2f}</td>
+                  <td class="mono num {p_cls}">{px:.2f}</td>
                   <td class="mono num">{p.shares:,}</td>
                   <td class="mono num neg">{p.current_stop:.2f}</td>
                   <td class="mono num muted">{be_txt}</td>
-                  <td class="mono num {p_cls}">{cur}{p.unrealized_pnl:+,.0f}</td>
+                  <td class="mono num {p_cls}">{cur}{p.unrealized_pnl:+,.0f} <span class="small">({p.unrealized_pnl_pct:+.1%})</span></td>
                 </tr>"""
             )
         pos_html = f"""<table>
-          <thead><tr><th>持仓标的</th><th class="num">成本</th><th class="num">现价</th><th class="num">股数</th><th class="num">当前止损</th><th class="num">1R触发</th><th class="num">浮盈</th></tr></thead>
+          <thead><tr><th>持仓标的</th><th class="num">成本价</th><th class="num">最新价</th><th class="num">股数</th><th class="num">当前止损</th><th class="num">1R触发</th><th class="num">浮盈 (对比最新价)</th></tr></thead>
           <tbody>{"".join(prows)}</tbody>
         </table>"""
 
@@ -372,7 +376,7 @@ def _render_ledger_block(market: str, state: PortfolioState | None, recent: list
     return f"""<div class="ledger-wrap">
       <div class="block-title">
         <span>3. 自动决策账本与操作流水</span>
-        <span class="mono small">EQUITY <span class="{eq_cls}">{cur}{state.total_equity:,.0f}</span> · CASH {cur}{state.cash:,.0f} · REALIZED <span class="{re_cls}">{cur}{state.realized_pnl:+,.0f}</span> · UNREALIZED <span class="{un_cls}">{cur}{unrealized:+,.0f}</span></span>
+        <span class="mono small">EQUITY <span class="{eq_cls}">{cur}{state.total_equity:,.0f} ({total_ret:+.1%})</span> · CASH {cur}{state.cash:,.0f} · REALIZED <span class="{re_cls}">{cur}{state.realized_pnl:+,.0f}</span> · UNREALIZED <span class="{un_cls}">{cur}{unrealized:+,.0f} ({unrealized_pct:+.1%})</span></span>
       </div>
       <div class="ledger-grid">
         <div>{pos_html}</div>

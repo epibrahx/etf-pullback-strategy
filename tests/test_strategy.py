@@ -184,10 +184,20 @@ def test_autonomous_decision_lifecycle(tmp_path):
     assert recs1[0].action == "BUY"
     assert recs1[0].shares == 900  # 5000 / 5.44% = 91,911 -> 900 shares
 
-    # Idempotency on same trading day
-    state_dup, recs_dup = run_decision_cycle(scan1, state_dir=tmp_path)
+    # Idempotency on same trading day, while still syncing mark-to-market latest price
+    stock_intraday = _make_uptrend_df(25, start=95.0, step=0.2)
+    stock_intraday.loc[24, "close"] = 104.0
+    scan1_mtm = MarketScanResult(
+        market="CN", as_of_date="2026-12-08", capital=500_000.0, currency="¥",
+        regime_bullish=True, benchmarks=[], all_sectors=[], top_sectors=[],
+        buy_signals=[sig], watch_signals=[], quotes={"603259": stock_intraday, "512010": etf_up},
+    )
+    state_dup, recs_dup = run_decision_cycle(scan1_mtm, state_dir=tmp_path)
     assert recs_dup == []
     assert len(state_dup.positions) == 1
+    assert state_dup.positions[0].last_price == 104.0
+    assert state_dup.positions[0].unrealized_pnl == (104.0 - 100.0) * 900
+    assert abs(state_dup.positions[0].unrealized_pnl_pct - 0.04) < 1e-6
 
     # Day 2: Price surges to 122 (+22% above MA20=100) -> SELL_CLIMAX_HALF + MOVE_STOP_BE
     stock_surge = _make_uptrend_df(25, start=95.0, step=0.2)

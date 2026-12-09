@@ -35,6 +35,11 @@ class Position:
         px = self.last_price if self.last_price > 0 else self.entry_price
         return (px - self.entry_price) * self.shares
 
+    @property
+    def unrealized_pnl_pct(self) -> float:
+        px = self.last_price if self.last_price > 0 else self.entry_price
+        return (px / self.entry_price - 1.0) if self.entry_price > 0 else 0.0
+
 
 @dataclass
 class PortfolioState:
@@ -137,6 +142,21 @@ def _ma(df: pd.DataFrame | None, window: int) -> tuple[float, float] | None:
     return close, ma_val
 
 
+def sync_positions_mark_to_market(state: PortfolioState, quotes: dict[str, pd.DataFrame]) -> bool:
+    """Refresh held positions' last_price and highest_close against latest market quotes."""
+    changed = False
+    for pos in state.positions:
+        df = quotes.get(pos.code)
+        if df is None or len(df) == 0:
+            continue
+        latest_close = float(df["close"].iloc[-1])
+        if latest_close > 0 and latest_close != pos.last_price:
+            pos.last_price = latest_close
+            pos.highest_close = max(pos.highest_close, latest_close)
+            changed = True
+    return changed
+
+
 def run_decision_cycle(
     scan_res: Any,
     state_dir: Path,
@@ -151,12 +171,13 @@ def run_decision_cycle(
 
     lot_size = 100 if scan_res.market == "CN" else 1
     state = load_portfolio(portfolio_path, scan_res.market, scan_res.currency, scan_res.capital, lot_size)
-
-    # Idempotent per trading day: do not double-trade if already executed for as_of_date
-    if state.last_run_date == scan_res.as_of_date and not force:
-        return state, []
-
     quotes: dict[str, pd.DataFrame] = getattr(scan_res, "quotes", {}) or {}
+
+    # Idempotent per trading day: never double-trade on same as_of_date, but still mark-to-market latest prices
+    if state.last_run_date == scan_res.as_of_date and not force:
+        if sync_positions_mark_to_market(state, quotes):
+            save_portfolio(portfolio_path, state)
+        return state, []
     records: list[DecisionRecord] = []
     surviving: list[Position] = []
 
@@ -345,9 +366,11 @@ def render_journal_markdown(state: PortfolioState, recent_records: list[Decision
         ])
         for p in state.positions:
             be_tag = "已保本" if p.breakeven_moved else f"{p.breakeven_price:.2f}"
+            px = p.last_price if p.last_price > 0 else p.entry_price
             lines.append(
                 f"| `{p.code}` | {p.name} | {p.etf_name} | {p.entry_date} | {p.entry_price:.2f} | "
-                f"{p.last_price:.2f} | {p.shares:,} | {p.current_stop:.2f} | {be_tag} | {cur}{p.unrealized_pnl:+,.0f} |"
+                f"{px:.2f} | {p.shares:,} | {p.current_stop:.2f} | {be_tag} | "
+                f"{cur}{p.unrealized_pnl:+,.0f} ({p.unrealized_pnl_pct:+.1%}) |"
             )
 
     lines.extend(["", "## 最近操作决策流水", ""])
