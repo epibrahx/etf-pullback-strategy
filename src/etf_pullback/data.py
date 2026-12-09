@@ -87,12 +87,6 @@ def fetch_cn_one(code: str, is_etf: bool = False, bars: int = 140) -> pd.DataFra
         df = _fetch_cn_em_etf(code)
         if df is not None:
             return df.iloc[-bars:].reset_index(drop=True)
-        try:
-            df = _fetch_cn_sina_kline(code, bars=bars)
-            if df is not None:
-                return df
-        except Exception:
-            pass
     try:
         return _fetch_cn_tencent_qfq(code, bars=bars)
     except Exception:
