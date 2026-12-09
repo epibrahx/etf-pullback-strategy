@@ -1,0 +1,54 @@
+name: Wake InstaBox Dashboard
+
+on:
+  schedule:
+    # A-share pre-close (14:40 CST = 06:40 UTC, Mon-Fri)
+    - cron: "40 6 * * 1-5"
+    # US market pre-close (15:45 EST = 20:45 UTC, Mon-Fri)
+    - cron: "45 20 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      market:
+        description: "Market to refresh (cn / us / all)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - cn
+          - us
+
+jobs:
+  wake-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine target market
+        id: mkt
+        run: |
+          M="${{ inputs.market || 'all' }}"
+          if [ "${{ github.event.schedule }}" = "40 6 * * 1-5" ]; then
+            M="cn"
+          elif [ "${{ github.event.schedule }}" = "45 20 * * 1-5" ]; then
+            M="us"
+          fi
+          echo "market=$M" >> "$GITHUB_OUTPUT"
+
+      - name: Wake InstaBox sandbox via API (optional when INSTABOX_API_KEY is set)
+        if: ${{ secrets.INSTABOX_API_KEY != '' }}
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+        run: |
+          npx -y instabox@latest wake etf-pullback
+          # Ensure dashboard server is running if sandbox cold-booted
+          npx -y instabox@latest exec etf-pullback --cwd /data/home/etf-pullback-strategy -- '
+            export PATH="$HOME/.local/bin:$PATH"
+            pgrep -f "etf-scan --serve" >/dev/null || nohup uv run etf-scan --serve 8000 >/tmp/etf-serve.log 2>&1 &
+          '
+
+      - name: Wake & trigger live scan via public HTTPS endpoint
+        run: |
+          M="${{ steps.mkt.outputs.market }}"
+          URL="https://8000-agrfjlj6vezoj7gw346pvqujpu.instabox.tech/?m=${M^^}&refresh=1"
+          echo "Waking and refreshing: $URL"
+          curl -fsSL --retry 6 --retry-delay 10 --max-time 90 "$URL" | grep -q "ETF Pullback Scanner"
+          echo "InstaBox dashboard is awake and refreshed for $M."

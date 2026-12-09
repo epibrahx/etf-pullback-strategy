@@ -56,12 +56,12 @@ jobs:
             fi
           done
 
-      - name: Commit latest reports to repository
+      - name: Commit latest reports and decision ledger to repository
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/
-          git diff --staged --quiet || git commit -m "chore(reports): update daily scan reports [skip ci]" && git push
+          git add reports/ state/
+          git diff --staged --quiet || git commit -m "chore(ledger): update daily scan reports and decision journal [skip ci]" && git push
 
       - name: Upload Markdown reports artifact
         uses: actions/upload-artifact@v4
