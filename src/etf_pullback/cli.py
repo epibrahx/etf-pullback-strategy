@@ -575,7 +575,7 @@ def _render_market_section(
 
 def render_dashboard_html(
     results: list[MarketScanResult],
-    active_market: str = "ALL",
+    active_market: str = "CN",
     ledgers: dict[str, tuple[PortfolioState, list[DecisionRecord], list[SmartOrder]]] | None = None,
 ) -> str:
     ledger_map = ledgers or {}
@@ -666,7 +666,6 @@ def render_dashboard_html(
     <div class="hdr-title">ETF Pullback Scanner <span class="mono dim small">· Stage 2 + Pullback / Spring</span></div>
     <div class="hdr-actions">
       <nav class="nav">
-        <a class="{'active' if active_market=='ALL' else ''}" href="/?m=ALL">ALL</a>
         <a class="{'active' if active_market=='CN' else ''}" href="/?m=CN">CN</a>
         <a class="{'active' if active_market=='US' else ''}" href="/?m=US">US</a>
       </nav>
@@ -878,9 +877,9 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
                 self._send(200, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False))
                 return
             force = qs.get("refresh", ["0"])[0] == "1"
-            mkt = qs.get("m", ["ALL"])[0].upper()
-            if mkt not in ("ALL", "CN", "US"):
-                mkt = "ALL"
+            mkt = qs.get("m", ["CN"])[0].upper()
+            if mkt not in ("CN", "US"):
+                mkt = "CN"
             results, ledgers = get_results(mkt, force=force)
             self._send(200, "text/html; charset=utf-8", render_dashboard_html(results, active_market=mkt, ledgers=ledgers))
 
