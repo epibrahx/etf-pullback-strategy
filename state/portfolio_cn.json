@@ -2,9 +2,9 @@
   "market": "CN",
   "currency": "¥",
   "initial_capital": 500000.0,
-  "cash": 259820.0,
+  "cash": 73.0,
   "lot_size": 100,
-  "last_run_date": "2026-12-08",
+  "last_run_date": "2026-12-09",
   "realized_pnl": 0.0,
   "positions": [
     {
@@ -20,8 +20,8 @@
       "breakeven_price": 30.51395,
       "breakeven_moved": false,
       "half_taken": false,
-      "last_price": 28.52,
-      "highest_close": 28.52
+      "last_price": 29.0,
+      "highest_close": 29.0
     },
     {
       "code": "603259",
@@ -36,7 +36,7 @@
       "breakeven_price": 165.27199999999996,
       "breakeven_moved": false,
       "half_taken": false,
-      "last_price": 155.92,
+      "last_price": 149.66,
       "highest_close": 155.92
     },
     {
@@ -52,8 +52,40 @@
       "breakeven_price": 47.8755,
       "breakeven_moved": false,
       "half_taken": false,
-      "last_price": 45.46,
-      "highest_close": 45.46
+      "last_price": 44.95,
+      "highest_close": 45.78
+    },
+    {
+      "code": "600436",
+      "name": "片仔癀",
+      "etf_code": "512010",
+      "etf_name": "医药ETF",
+      "entry_date": "2026-12-09",
+      "entry_price": 136.2,
+      "shares": 800,
+      "initial_stop": 127.1635,
+      "current_stop": 127.1635,
+      "breakeven_price": 145.23649999999998,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 136.2,
+      "highest_close": 136.2
+    },
+    {
+      "code": "688271",
+      "name": "联影医疗",
+      "etf_code": "512010",
+      "etf_name": "医药ETF",
+      "entry_date": "2026-12-09",
+      "entry_price": 115.99,
+      "shares": 1300,
+      "initial_stop": 111.91,
+      "current_stop": 111.91,
+      "breakeven_price": 120.07,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 115.99,
+      "highest_close": 115.99
     }
   ]
 }

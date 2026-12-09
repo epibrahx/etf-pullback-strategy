@@ -2,9 +2,58 @@
   "market": "US",
   "currency": "$",
   "initial_capital": 100000.0,
-  "cash": 100000.0,
+  "cash": 71.89,
   "lot_size": 1,
-  "last_run_date": "2026-12-07",
+  "last_run_date": "2026-12-08",
   "realized_pnl": 0.0,
-  "positions": []
+  "positions": [
+    {
+      "code": "RTX",
+      "name": "RTX",
+      "etf_code": "ITA",
+      "etf_name": "Aerospace & Defense",
+      "entry_date": "2026-12-09",
+      "entry_price": 203.58999633789062,
+      "shares": 189,
+      "initial_stop": 195.66,
+      "current_stop": 195.66,
+      "breakeven_price": 211.52,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 203.58999633789062,
+      "highest_close": 203.58999633789062
+    },
+    {
+      "code": "KO",
+      "name": "Coca-Cola",
+      "etf_code": "XLP",
+      "etf_name": "Consumer Staples",
+      "entry_date": "2026-12-09",
+      "entry_price": 97.05000305175781,
+      "shares": 409,
+      "initial_stop": 93.39,
+      "current_stop": 93.39,
+      "breakeven_price": 100.71,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 97.05000305175781,
+      "highest_close": 97.05000305175781
+    },
+    {
+      "code": "GE",
+      "name": "GE Aerospace",
+      "etf_code": "ITA",
+      "etf_name": "Aerospace & Defense",
+      "entry_date": "2026-12-09",
+      "entry_price": 334.7099914550781,
+      "shares": 65,
+      "initial_stop": 319.54,
+      "current_stop": 319.54,
+      "breakeven_price": 349.88,
+      "breakeven_moved": false,
+      "half_taken": false,
+      "last_price": 334.7099914550781,
+      "highest_close": 334.7099914550781
+    }
+  ]
 }
