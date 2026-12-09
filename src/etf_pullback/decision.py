@@ -144,15 +144,22 @@ def _ma(df: pd.DataFrame | None, window: int) -> tuple[float, float] | None:
 
 def sync_positions_mark_to_market(state: PortfolioState, quotes: dict[str, pd.DataFrame]) -> bool:
     """Refresh held positions' last_price and highest_close against latest market quotes."""
-    changed = False
+    prices: dict[str, float] = {}
     for pos in state.positions:
         df = quotes.get(pos.code)
-        if df is None or len(df) == 0:
-            continue
-        latest_close = float(df["close"].iloc[-1])
-        if latest_close > 0 and latest_close != pos.last_price:
-            pos.last_price = latest_close
-            pos.highest_close = max(pos.highest_close, latest_close)
+        if df is not None and len(df) > 0:
+            prices[pos.code] = float(df["close"].iloc[-1])
+    return sync_positions_live_prices(state, prices)
+
+
+def sync_positions_live_prices(state: PortfolioState, live_prices: dict[str, float]) -> bool:
+    """Refresh held positions' last_price from a {code: price} snapshot."""
+    changed = False
+    for pos in state.positions:
+        px = live_prices.get(pos.code, 0.0)
+        if px > 0 and px != pos.last_price:
+            pos.last_price = px
+            pos.highest_close = max(pos.highest_close, px)
             changed = True
     return changed
 

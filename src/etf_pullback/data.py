@@ -181,3 +181,40 @@ def fetch_us_batch(tickers: list[str], period: str = "9mo", interval: str = "1d"
 
 def fetch_us_30m_batch(tickers: list[str], period: str = "1mo") -> dict[str, pd.DataFrame]:
     return fetch_us_batch(tickers, period=period, interval="30m")
+
+
+def fetch_live_prices(market: str, codes: list[str]) -> dict[str, float]:
+    """Fast batch snapshot (~100ms for CN via Tencent qt.gtimg.cn) for real-time mark-to-market PnL."""
+    unique = [c for c in dict.fromkeys(codes) if c]
+    if not unique:
+        return {}
+    mkt = market.upper()
+    prices: dict[str, float] = {}
+    if mkt == "CN":
+        try:
+            syms = ",".join(cn_symbol(c) for c in unique)
+            r = _SESSION.get(f"https://qt.gtimg.cn/q={syms}", timeout=4)
+            r.raise_for_status()
+            for line in r.text.splitlines():
+                parts = line.split("~")
+                if len(parts) > 3:
+                    code = parts[2].strip()
+                    px = float(parts[3])
+                    if code and px > 0:
+                        prices[code] = px
+        except Exception:
+            pass
+        return prices
+    if mkt == "US":
+        try:
+            raw = yf.download(unique, period="2d", interval="1d", group_by="ticker", progress=False, threads=True)
+            if raw is not None and not raw.empty:
+                is_multi = isinstance(raw.columns, pd.MultiIndex)
+                for t in unique:
+                    sub = raw[t] if is_multi else raw
+                    closes = sub["Close"].dropna()
+                    if not closes.empty:
+                        prices[t] = float(closes.iloc[-1])
+        except Exception:
+            pass
+    return prices

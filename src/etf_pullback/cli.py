@@ -9,13 +9,15 @@ import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from etf_pullback.data import fetch_cn_30m_batch, fetch_cn_batch, fetch_us_30m_batch, fetch_us_batch
+from etf_pullback.data import fetch_cn_30m_batch, fetch_cn_batch, fetch_live_prices, fetch_us_30m_batch, fetch_us_batch
 from etf_pullback.decision import (
     DecisionRecord,
     PortfolioState,
     load_recent_decisions,
     render_journal_markdown,
     run_decision_cycle,
+    save_portfolio,
+    sync_positions_live_prices,
 )
 from etf_pullback.strategy import (
     SectorEval,
@@ -770,6 +772,11 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
                     res = cache[m]
                     state, _ = run_decision_cycle(res, state_dir=state_dir)
                     recent = load_recent_decisions(state_dir / f"decisions_{m.lower()}.jsonl", limit=15)
+                if state.positions:
+                    live = fetch_live_prices(m, [p.code for p in state.positions])
+                    if sync_positions_live_prices(state, live):
+                        save_portfolio(state_dir / f"portfolio_{m.lower()}.json", state)
+                        (report_dir / f"journal_{m.lower()}.md").write_text(render_journal_markdown(state, recent), encoding="utf-8")
                 out.append(res)
                 ledgers[m] = (state, recent)
         return out, ledgers
