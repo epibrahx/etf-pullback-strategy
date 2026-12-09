@@ -34,16 +34,19 @@ jobs:
           echo "market=$M" >> "$GITHUB_OUTPUT"
 
       - name: Wake InstaBox sandbox via API (optional when INSTABOX_API_KEY is set)
-        if: ${{ secrets.INSTABOX_API_KEY != '' }}
         env:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
         run: |
-          npx -y instabox@latest wake etf-pullback
-          # Ensure dashboard server is running if sandbox cold-booted
-          npx -y instabox@latest exec etf-pullback --cwd /data/home/etf-pullback-strategy -- '
-            export PATH="$HOME/.local/bin:$PATH"
-            pgrep -f "etf-scan --serve" >/dev/null || nohup uv run etf-scan --serve 8000 >/tmp/etf-serve.log 2>&1 &
-          '
+          if [ -n "$INSTABOX_API_KEY" ]; then
+            npx -y instabox@latest wake etf-pullback
+            # Ensure dashboard server is running if sandbox cold-booted
+            npx -y instabox@latest exec etf-pullback --cwd /data/home/etf-pullback-strategy -- '
+              export PATH="$HOME/.local/bin:$PATH"
+              pgrep -f "etf-scan --serve" >/dev/null || nohup uv run etf-scan --serve 8000 >/tmp/etf-serve.log 2>&1 &
+            '
+          else
+            echo "INSTABOX_API_KEY not set; waking via public HTTPS endpoint."
+          fi
 
       - name: Wake & trigger live scan via public HTTPS endpoint
         run: |
