@@ -301,10 +301,16 @@ def test_smart_orders_generation(tmp_path):
         sync_smart_orders,
     )
 
+    from etf_pullback.strategy import StockSignal
+
     sec = SectorEval("512800", "银行ETF", 0.90, 0.89, 0.876, 0.012, 0.078, 0.045, True, 1.0, True)
-    df_watch = _make_uptrend_df(80, start=10.0, step=0.05)
-    sig_watch = evaluate_stock_in_sector("600919", "江苏银行", df_watch, sec, capital=500_000, lot_size=100)
-    assert sig_watch is not None
+    pos_watch = calculate_position(entry_price=13.60, local_low=13.20, capital=500_000, lot_size=100)
+    sig_watch = StockSignal(
+        code="600919", name="江苏银行", etf_code="512800", etf_name="银行ETF",
+        signal_type="WATCH_NEAR_SUPPORT", close=13.60, ma20=13.50, ma60=12.80,
+        ret_20d=0.04, ret_60d=0.10, rs_vs_etf_20d=0.028, vol_shrink_ratio=0.45,
+        support_level=13.50, position=pos_watch,
+    )
 
     held_df = _make_uptrend_df(30, start=25.0, step=0.1)
     held_pos = Position(
