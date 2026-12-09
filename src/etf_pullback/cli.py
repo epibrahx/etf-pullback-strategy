@@ -1,8 +1,9 @@
 import argparse
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import threading
 from typing import Any
@@ -220,7 +221,99 @@ def render_markdown(res: MarketScanResult) -> str:
     return "\n".join(lines)
 
 
-def _render_ledger_block(state: PortfolioState | None, recent: list[DecisionRecord]) -> str:
+def _df_to_bars(df: Any, limit: int = 90) -> list[dict[str, Any]]:
+    if df is None or len(df) == 0:
+        return []
+    sub = df.copy()
+    sub["ma20"] = sub["close"].rolling(20).mean()
+    sub["ma60"] = sub["close"].rolling(60).mean()
+    sub = sub.iloc[-limit:]
+    bars: list[dict[str, Any]] = []
+    for _, r in sub.iterrows():
+        bars.append({
+            "date": str(r["date"]),
+            "open": round(float(r["open"]), 4),
+            "high": round(float(r["high"]), 4),
+            "low": round(float(r["low"]), 4),
+            "close": round(float(r["close"]), 4),
+            "volume": float(r["volume"]),
+            "ma20": round(float(r["ma20"]), 4) if r["ma20"] == r["ma20"] else None,
+            "ma60": round(float(r["ma60"]), 4) if r["ma60"] == r["ma60"] else None,
+        })
+    return bars
+
+
+def build_stock_detail_payload(
+    res: MarketScanResult,
+    code: str,
+    state: PortfolioState | None = None,
+    decisions: list[DecisionRecord] | None = None,
+    fetch_30m: bool = True,
+) -> dict[str, Any]:
+    """Assemble OHLCV, MAs, price levels, checklist, and per-stock trade markers for the Inspector drawer."""
+    sig = next((s for s in res.buy_signals + res.watch_signals if s.code == code), None)
+    pos = next((p for p in (state.positions if state else []) if p.code == code), None)
+    stock_recs = [r for r in (decisions or []) if r.code == code]
+
+    name = sig.name if sig else (pos.name if pos else (stock_recs[0].name if stock_recs else code))
+    etf_name = sig.etf_name if sig else (pos.etf_name if pos else "")
+    etf_code = sig.etf_code if sig else (pos.etf_code if pos else "")
+    sector = next((s for s in res.all_sectors if s.code == etf_code), None)
+
+    daily_bars = _df_to_bars(res.quotes.get(code), limit=90)
+    m30_bars: list[dict[str, Any]] = []
+    if fetch_30m:
+        raw_30m = fetch_cn_30m_batch([code]) if res.market == "CN" else fetch_us_30m_batch([code])
+        m30_bars = _df_to_bars(raw_30m.get(code), limit=50)
+
+    levels: dict[str, float | None] = {
+        "entry": pos.entry_price if pos else (sig.close if sig and sig.signal_type != "WATCH_NEAR_SUPPORT" else None),
+        "support": sig.support_level if sig else None,
+        "stop": pos.current_stop if pos else (sig.position.stop_price if sig and sig.position.valid else None),
+        "breakeven": pos.breakeven_price if pos else (sig.position.breakeven_price if sig and sig.position.valid else None),
+    }
+
+    checklist: list[dict[str, Any]] = []
+    if sector is not None:
+        checklist.append({"label": f"主线 {sector.name} Stage 2", "ok": sector.is_stage2, "detail": f"20D {sector.ret_20d:+.1%}"})
+        checklist.append({"label": "板块宽度 >= 60%", "ok": sector.breadth_ratio >= 0.60, "detail": f"{sector.breadth_ratio:.0%}"})
+    if sig is not None:
+        checklist.append({"label": "O'Neil RS 领涨", "ok": sig.rs_vs_etf_20d >= -0.02, "detail": f"{sig.rs_vs_etf_20d:+.1%} vs ETF"})
+        checklist.append({"label": "回调缩量 <= 55%", "ok": sig.vol_shrink_ratio <= 0.55, "detail": f"{sig.vol_shrink_ratio:.0%}"})
+        checklist.append({"label": "止损宽 <= 7%", "ok": sig.position.valid, "detail": f"{sig.position.stop_pct:.1%}"})
+        if sig.m30 is not None:
+            checklist.append({"label": "30min 站上 MA20", "ok": sig.m30.ready, "detail": sig.m30.note})
+
+    markers = [
+        {
+            "date": r.date,
+            "action": r.action,
+            "price": r.price,
+            "shares": r.shares,
+            "kind": "buy" if r.action == "BUY" else ("sell" if r.action.startswith("SELL") else "info"),
+        }
+        for r in stock_recs
+        if r.action == "BUY" or r.action.startswith("SELL")
+    ]
+
+    return {
+        "market": res.market,
+        "currency": res.currency,
+        "code": code,
+        "name": name,
+        "etf_code": etf_code,
+        "etf_name": etf_name,
+        "signal_type": sig.signal_type if sig else ("HELD" if pos else "LOG_ONLY"),
+        "levels": levels,
+        "checklist": checklist,
+        "markers": markers,
+        "decisions": [asdict(r) for r in stock_recs],
+        "daily": daily_bars,
+        "m30": m30_bars,
+    }
+
+
+def _render_ledger_block(market: str, state: PortfolioState | None, recent: list[DecisionRecord]) -> str:
     if state is None:
         return ""
     cur = state.currency
@@ -237,7 +330,7 @@ def _render_ledger_block(state: PortfolioState | None, recent: list[DecisionReco
             p_cls = "pos" if p.unrealized_pnl >= 0 else "neg"
             be_txt = "已保本" if p.breakeven_moved else f"{p.breakeven_price:.2f}"
             prows.append(
-                f"""<tr>
+                f"""<tr class="clickable-row" data-market="{market}" data-code="{html.escape(p.code)}">
                   <td><span class="strong">{html.escape(p.name)}</span> <span class="mono dim">{html.escape(p.code)}</span> <span class="dim small">· {html.escape(p.etf_name)}</span></td>
                   <td class="mono num">{p.entry_price:.2f}</td>
                   <td class="mono num">{p.last_price:.2f}</td>
@@ -261,7 +354,7 @@ def _render_ledger_block(state: PortfolioState | None, recent: list[DecisionReco
             pnl_txt = f"{cur}{r.pnl:+,.0f}" if r.pnl != 0 else "-"
             pnl_cls = "pos" if r.pnl > 0 else ("neg" if r.pnl < 0 else "dim")
             lrows.append(
-                f"""<tr>
+                f"""<tr class="clickable-row" data-market="{market}" data-code="{html.escape(r.code)}">
                   <td class="mono dim small">{html.escape(r.date)}</td>
                   <td class="mono {act_cls}">{html.escape(r.action)}</td>
                   <td><span class="strong">{html.escape(r.name)}</span> <span class="mono dim">{html.escape(r.code)}</span></td>
@@ -278,10 +371,10 @@ def _render_ledger_block(state: PortfolioState | None, recent: list[DecisionReco
 
     return f"""<div class="ledger-wrap">
       <div class="block-title">
-        <span>自动决策账本与操作流水</span>
+        <span>3. 自动决策账本与操作流水</span>
         <span class="mono small">EQUITY <span class="{eq_cls}">{cur}{state.total_equity:,.0f}</span> · CASH {cur}{state.cash:,.0f} · REALIZED <span class="{re_cls}">{cur}{state.realized_pnl:+,.0f}</span> · UNREALIZED <span class="{un_cls}">{cur}{unrealized:+,.0f}</span></span>
       </div>
-      <div class="layout-2col">
+      <div class="ledger-grid">
         <div>{pos_html}</div>
         <div>{log_html}</div>
       </div>
@@ -317,21 +410,40 @@ def _render_market_section(
         </section>"""
 
     top_codes = {s.code for s in res.top_sectors}
-    sector_rows = []
-    for idx, s in enumerate(res.all_sectors[:10], start=1):
-        is_top = s.code in top_codes
-        row_cls = "row-top" if is_top else ""
+    top_cards = []
+    for idx, s in enumerate(res.top_sectors, start=1):
         r20_cls = "pos" if s.ret_20d >= 0 else "neg"
         r60_cls = "pos" if s.ret_60d >= 0 else "neg"
         br_pct = min(max(int(round(s.breadth_ratio * 100)), 0), 100)
-        status_txt = '<span class="pos">ACTIVE</span>' if is_top else ('<span class="muted">CAND</span>' if s.qualified else '<span class="dim">SKIP</span>')
-        sector_rows.append(
-            f"""<tr class="{row_cls}">
+        top_cards.append(
+            f"""<div class="sector-cell">
+              <div class="sector-top">
+                <span class="strong">{html.escape(s.name)} <span class="mono dim">{html.escape(s.code)}</span></span>
+                <span class="mono small pos">#{idx:02d} ACTIVE</span>
+              </div>
+              <div class="sector-bot mono small">
+                <span class="{r20_cls}">20D {s.ret_20d:+.1%}</span>
+                <span class="{r60_cls}">60D {s.ret_60d:+.1%}</span>
+                <span class="dim"><span class="br-line"><span style="width:{br_pct}%"></span></span>{br_pct}%</span>
+              </div>
+            </div>"""
+        )
+
+    other_rows = []
+    for idx, s in enumerate(res.all_sectors, start=1):
+        if s.code in top_codes:
+            continue
+        r20_cls = "pos" if s.ret_20d >= 0 else "neg"
+        r60_cls = "pos" if s.ret_60d >= 0 else "neg"
+        br_pct = min(max(int(round(s.breadth_ratio * 100)), 0), 100)
+        status_txt = '<span class="muted">CAND</span>' if s.qualified else '<span class="dim">SKIP</span>'
+        other_rows.append(
+            f"""<tr>
               <td class="mono dim">{idx:02d}</td>
               <td><span class="strong">{html.escape(s.name)}</span> <span class="mono dim">{html.escape(s.code)}</span></td>
               <td class="mono num {r20_cls}">{s.ret_20d:+.1%}</td>
               <td class="mono num {r60_cls}">{s.ret_60d:+.1%}</td>
-              <td class="mono num"><span class="br-line"><span style="width:{br_pct}%"></span></span> {br_pct}%</td>
+              <td class="mono num">{br_pct}%</td>
               <td class="mono num">{status_txt}</td>
             </tr>"""
         )
@@ -343,11 +455,12 @@ def _render_market_section(
         for sig in res.buy_signals:
             p = sig.position
             stype = "Pullback" if sig.signal_type == "PULLBACK_BUY" else "Spring"
+            m30_note = f" · {sig.m30.note}" if sig.m30 else ""
             rows.append(
-                f"""<div class="signal-row">
+                f"""<div class="signal-row clickable-row" data-market="{res.market}" data-code="{html.escape(sig.code)}">
                   <div class="sig-id">
                     <div class="strong">{html.escape(sig.name)} <span class="mono dim">{html.escape(sig.code)}</span></div>
-                    <div class="dim small">{html.escape(sig.etf_name)} · {stype} · RS {sig.rs_vs_etf_20d:+.1%}</div>
+                    <div class="dim small">{html.escape(sig.etf_name)} · {stype} · RS {sig.rs_vs_etf_20d:+.1%}{html.escape(m30_note)}</div>
                   </div>
                   <div class="sig-metric mono"><span class="label">ENTRY</span><span>{cur}{sig.close:.2f}</span></div>
                   <div class="sig-metric mono"><span class="label">STOP</span><span class="neg">{p.stop_price:.2f} (-{p.stop_pct:.1%})</span></div>
@@ -368,7 +481,7 @@ def _render_market_section(
             m30_cls = "pos" if (sig.m30 and sig.m30.ready) else "muted"
             m30_txt = sig.m30.note if sig.m30 else "-"
             wrows.append(
-                f"""<tr>
+                f"""<tr class="clickable-row" data-market="{res.market}" data-code="{html.escape(sig.code)}">
                   <td><span class="strong">{html.escape(sig.name)}</span> <span class="mono dim">{html.escape(sig.code)}</span> <span class="dim small">· {html.escape(sig.etf_name)}</span></td>
                   <td class="mono num">{sig.close:.2f}</td>
                   <td class="mono num">{sig.support_level:.2f}</td>
@@ -390,26 +503,23 @@ def _render_market_section(
         <span class="mono dim small">CAPITAL {cur}{res.capital:,.0f} · RISK 1% ({cur}{res.capital * 0.01:,.0f}) · MAX 25%</span>
       </div>
       <div class="ticker-strip">{"".join(bench_items)}</div>
-      <div class="layout-2col">
-        <div class="col-left">
-          <div class="block-title"><span>行业 ETF 动量榜</span><span class="mono dim small">STAGE 2 · BREADTH ≥60%</span></div>
+      <div class="band">
+        <div class="block-title"><span>1. 主战场行业 ETF（Stage 2 · 宽度 ≥60%）</span><span class="mono dim small">TOP {len(res.top_sectors)} SECTORS</span></div>
+        <div class="sector-grid">{"".join(top_cards)}</div>
+        <details class="all-sectors">
+          <summary class="mono small dim">展开其余 {len(other_rows)} 个行业 ETF 动量排序</summary>
           <table>
             <thead><tr><th>#</th><th>行业 ETF</th><th class="num">20D</th><th class="num">60D</th><th class="num">宽度</th><th class="num">状态</th></tr></thead>
-            <tbody>{"".join(sector_rows)}</tbody>
+            <tbody>{"".join(other_rows)}</tbody>
           </table>
-        </div>
-        <div class="col-right">
-          <div class="block">
-            <div class="block-title"><span>右侧低吸买点（尾盘 14:45 确认）</span><span class="mono dim small">{len(res.buy_signals)} SIGNALS</span></div>
-            {buy_html}
-          </div>
-          <div class="block">
-            <div class="block-title"><span>支撑位观察池（等右侧止跌阳线）</span><span class="mono dim small">{len(res.watch_signals)} WATCHING</span></div>
-            {watch_html}
-          </div>
-        </div>
+        </details>
       </div>
-      {_render_ledger_block(state, recent_decisions or [])}
+      <div class="band">
+        <div class="block-title"><span>2. 交易执行区（点击任意标的查看 K 线与买卖点）</span><span class="mono dim small">{len(res.buy_signals)} BUY · {len(res.watch_signals)} WATCHING</span></div>
+        {buy_html}
+        <div class="watch-wrap">{watch_html}</div>
+      </div>
+      {_render_ledger_block(res.market, state, recent_decisions or [])}
     </section>"""
 
 
@@ -458,16 +568,25 @@ def render_dashboard_html(
   .ticker-nums {{ display:flex; gap:10px; font-size:12px; }}
   .dot {{ width:6px; height:6px; border-radius:50%; display:inline-block; }}
   .dot-pos {{ background:var(--pos); }} .dot-neg {{ background:var(--neg); }}
-  .layout-2col {{ display:grid; grid-template-columns:440px 1fr; gap:28px; align-items:start; }}
-  @media (max-width:1060px) {{ .layout-2col {{ grid-template-columns:1fr; }} }}
-  .col-right {{ display:flex; flex-direction:column; gap:26px; min-width:0; }}
+  .layout-2col, .ledger-grid {{ display:grid; grid-template-columns:1fr 1.25fr; gap:28px; align-items:start; }}
+  @media (max-width:1060px) {{ .layout-2col, .ledger-grid {{ grid-template-columns:1fr; }} }}
+  .band {{ margin-bottom:26px; }}
+  .sector-grid {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); border-bottom:1px solid var(--line); }}
+  @media (max-width:960px) {{ .sector-grid {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
+  .sector-cell {{ padding:10px 12px; border-right:1px solid var(--line); display:flex; flex-direction:column; gap:6px; background:rgba(255,255,255,.015); }}
+  .sector-cell:last-child {{ border-right:none; }}
+  .sector-top, .sector-bot {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
+  .all-sectors {{ margin-top:8px; }}
+  .all-sectors summary {{ cursor:pointer; padding:4px 0; user-select:none; }}
+  .watch-wrap {{ margin-top:12px; overflow-x:auto; }}
   .block-title {{ display:flex; justify-content:space-between; align-items:baseline; padding-bottom:8px; border-bottom:1px solid var(--line-hi); margin-bottom:8px; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.03em; }}
   table {{ width:100%; border-collapse:collapse; }}
   th {{ text-align:left; font-size:11px; font-weight:500; color:var(--dim); padding:6px 8px; border-bottom:1px solid var(--line); }}
   td {{ padding:8px; border-bottom:1px solid var(--line); vertical-align:middle; }}
   th.num, td.num {{ text-align:right; }}
-  tr.row-top td {{ background:rgba(255,255,255,.02); }}
-  .br-line {{ display:inline-block; width:44px; height:2px; background:var(--line-hi); vertical-align:middle; margin-right:4px; }}
+  .clickable-row {{ cursor:pointer; transition:background .12s; }}
+  .clickable-row:hover td, .signal-row.clickable-row:hover {{ background:rgba(255,255,255,.04); }}
+  .br-line {{ display:inline-block; width:40px; height:2px; background:var(--line-hi); vertical-align:middle; margin-right:5px; }}
   .br-line span {{ display:block; height:100%; background:var(--pos); }}
   .signal-list {{ display:flex; flex-direction:column; border-top:1px solid var(--line); }}
   .signal-row {{ display:grid; grid-template-columns:1.6fr 1fr 1.2fr .9fr 1.5fr; gap:12px; align-items:center; padding:11px 12px; border-bottom:1px solid var(--line); border-left:2px solid var(--pos); background:rgba(34,197,94,.03); }}
@@ -477,6 +596,17 @@ def render_dashboard_html(
   .sig-metric .label {{ font-size:10px; color:var(--dim); }}
   .empty-note {{ padding:14px 0; color:var(--muted); font-size:12px; border-bottom:1px solid var(--line); }}
   .ledger-wrap {{ margin-top:26px; padding-top:18px; border-top:1px solid var(--line-hi); }}
+  .inspector {{ position:fixed; top:0; right:0; width:min(560px,100vw); height:100vh; background:var(--bg); border-left:1px solid var(--line-hi); z-index:50; transform:translateX(100%); transition:transform .18s ease; display:flex; flex-direction:column; }}
+  .inspector.open {{ transform:translateX(0); }}
+  .insp-hdr {{ display:flex; justify-content:space-between; align-items:center; padding:14px 18px; border-bottom:1px solid var(--line); }}
+  .insp-body {{ padding:16px 18px 32px; overflow-y:auto; display:flex; flex-direction:column; gap:18px; }}
+  .insp-close {{ background:none; border:1px solid var(--line-hi); color:var(--muted); padding:4px 10px; font-size:12px; cursor:pointer; border-radius:4px; }}
+  .tf-tabs {{ display:flex; gap:4px; }}
+  .tf-btn {{ background:none; border:1px solid var(--line); color:var(--muted); padding:3px 10px; font-size:11px; cursor:pointer; border-radius:3px; }}
+  .tf-btn.active {{ border-color:var(--text); color:var(--text); }}
+  .chart-box {{ border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:8px 0; }}
+  .chk-grid {{ display:grid; grid-template-columns:1fr 1fr; gap:6px 14px; }}
+  .chk-item {{ display:flex; justify-content:space-between; font-size:12px; padding:4px 0; border-bottom:1px solid var(--line); }}
 </style></head><body>
 <div class="wrap">
   <header class="hdr">
@@ -492,6 +622,124 @@ def render_dashboard_html(
   </header>
   {sections_html}
 </div>
+<aside id="inspector" class="inspector" aria-hidden="true">
+  <div class="insp-hdr">
+    <div><span id="insp-title" class="strong">Stock Dossier</span> <span id="insp-sub" class="mono dim small"></span></div>
+    <button id="insp-close" class="insp-close mono" type="button">ESC</button>
+  </div>
+  <div id="insp-body" class="insp-body"><div class="dim small mono">点击任意标的查看 K 线与买卖点...</div></div>
+</aside>
+<script>
+(() => {{
+  const insp = document.getElementById('inspector');
+  const titleEl = document.getElementById('insp-title');
+  const subEl = document.getElementById('insp-sub');
+  const bodyEl = document.getElementById('insp-body');
+  let curData = null, curTf = 'daily';
+
+  const closeInsp = () => {{ insp.classList.remove('open'); insp.setAttribute('aria-hidden', 'true'); }};
+  document.getElementById('insp-close').onclick = closeInsp;
+  document.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeInsp(); }});
+
+  function renderChart(bars, levels, markers) {{
+    if (!bars || !bars.length) return '<div class="empty-note">暂无 K 线数据</div>';
+    const W = 520, H = 220, pad = {{ l: 6, r: 54, t: 14, b: 20 }};
+    const prices = bars.flatMap(b => [b.high, b.low, b.ma20, b.ma60].filter(v => v != null));
+    Object.values(levels || {{}}).filter(v => v != null).forEach(v => prices.push(v));
+    const minP = Math.min(...prices) * 0.992, maxP = Math.max(...prices) * 1.008;
+    const span = Math.max(maxP - minP, 1e-6);
+    const y = p => pad.t + (1 - (p - minP) / span) * (H - pad.t - pad.b);
+    const cw = (W - pad.l - pad.r) / bars.length;
+    const x = i => pad.l + i * cw + cw / 2;
+
+    let svg = `<svg viewBox="0 0 ${{W}} ${{H}}" width="100%" style="display:block">`;
+    for (const [k, col, lbl] of [['support', '#8a919e', 'SUP'], ['stop', '#ef4444', 'STOP'], ['breakeven', '#22c55e', '1R']]) {{
+      const val = levels && levels[k];
+      if (val != null) {{
+        const yy = y(val).toFixed(1);
+        svg += `<line x1="${{pad.l}}" y1="${{yy}}" x2="${{W - pad.r}}" y2="${{yy}}" stroke="${{col}}" stroke-width="1" stroke-dasharray="3,3" opacity="0.75"/>`;
+        svg += `<text x="${{W - pad.r + 4}}" y="${{Number(yy) + 3}}" fill="${{col}}" font-size="9" font-family="JetBrains Mono">${{lbl}} ${{val.toFixed(2)}}</text>`;
+      }}
+    }}
+    const poly = (key, col) => {{
+      const pts = bars.map((b, i) => b[key] != null ? `${{x(i).toFixed(1)}},${{y(b[key]).toFixed(1)}}` : null).filter(Boolean);
+      return pts.length > 1 ? `<polyline fill="none" stroke="${{col}}" stroke-width="1.2" points="${{pts.join(' ')}}"/>` : '';
+    }};
+    svg += poly('ma60', '#575e6b') + poly('ma20', '#eab308');
+
+    bars.forEach((b, i) => {{
+      const col = b.close >= b.open ? '#22c55e' : '#ef4444';
+      const xx = x(i).toFixed(1);
+      const top = y(Math.max(b.open, b.close)), bot = y(Math.min(b.open, b.close));
+      const bh = Math.max(bot - top, 1);
+      svg += `<line x1="${{xx}}" y1="${{y(b.high).toFixed(1)}}" x2="${{xx}}" y2="${{y(b.low).toFixed(1)}}" stroke="${{col}}" stroke-width="1"/>`;
+      svg += `<rect x="${{(x(i) - Math.max(cw * 0.32, 1.5)).toFixed(1)}}" y="${{top.toFixed(1)}}" width="${{Math.max(cw * 0.64, 3).toFixed(1)}}" height="${{bh.toFixed(1)}}" fill="${{col}}"/>`;
+    }});
+
+    (markers || []).forEach(m => {{
+      const idx = bars.findIndex(b => b.date.slice(0, 10) === m.date.slice(0, 10));
+      if (idx >= 0) {{
+        const xx = x(idx), isBuy = m.kind === 'buy', col = isBuy ? '#22c55e' : '#ef4444';
+        const yy = isBuy ? y(bars[idx].low) + 10 : y(bars[idx].high) - 10;
+        const pts = isBuy ? `${{xx}},${{yy - 7}} ${{xx - 5}},${{yy + 2}} ${{xx + 5}},${{yy + 2}}` : `${{xx}},${{yy + 7}} ${{xx - 5}},${{yy - 2}} ${{xx + 5}},${{yy - 2}}`;
+        svg += `<polygon points="${{pts}}" fill="${{col}}"/>`;
+      }}
+    }});
+
+    const last = bars[bars.length - 1];
+    svg += `<text x="${{pad.l}}" y="${{H - 4}}" fill="#575e6b" font-size="9" font-family="JetBrains Mono">${{bars[0].date}} → ${{last.date}} (MA20 黄 / MA60 灰)</text></svg>`;
+    return svg;
+  }}
+
+  function paintInspector() {{
+    if (!curData) return;
+    const bars = curTf === 'daily' ? curData.daily : curData.m30;
+    const chk = (curData.checklist || []).map(c =>
+      `<div class="chk-item"><span>${{c.ok ? '<span class="pos">✓</span>' : '<span class="dim">·</span>'}} ${{c.label}}</span><span class="mono dim">${{c.detail}}</span></div>`
+    ).join('');
+    const logs = (curData.decisions || []).length
+      ? `<table><thead><tr><th>日期</th><th>动作</th><th class="num">价格</th><th class="num">股数</th></tr></thead><tbody>${{
+          curData.decisions.map(r => `<tr><td class="mono dim small">${{r.date}}</td><td class="mono ${{r.action==='BUY'?'pos':(r.action.startsWith('SELL')?'neg':'muted')}}">${{r.action}}</td><td class="mono num">${{r.price.toFixed(2)}}</td><td class="mono num">${{r.shares}}</td></tr>`).join('')
+        }}</tbody></table>`
+      : '<div class="empty-note">暂无该标的自动成交流水。</div>';
+
+    bodyEl.innerHTML = `
+      <div>
+        <div class="block-title">
+          <span>K 线与买卖点标记</span>
+          <div class="tf-tabs">
+            <button class="tf-btn mono ${{curTf==='daily'?'active':''}}" data-tf="daily">1D 日线</button>
+            <button class="tf-btn mono ${{curTf==='m30'?'active':''}}" data-tf="m30">30M 窗口</button>
+          </div>
+        </div>
+        <div class="chart-box">${{renderChart(bars, curData.levels, curData.markers)}}</div>
+      </div>
+      <div>
+        <div class="block-title"><span>策略条件拆解</span><span class="mono dim small">${{curData.signal_type}}</span></div>
+        <div class="chk-grid">${{chk || '<div class="dim small">无信号评估</div>'}}</div>
+      </div>
+      <div>
+        <div class="block-title"><span>专属操作流水</span><span class="mono dim small">${{(curData.decisions||[]).length}} OPS</span></div>
+        ${{logs}}
+      </div>`;
+    bodyEl.querySelectorAll('.tf-btn').forEach(btn => btn.onclick = () => {{ curTf = btn.dataset.tf; paintInspector(); }});
+  }}
+
+  document.querySelectorAll('.clickable-row').forEach(el => {{
+    el.addEventListener('click', async () => {{
+      const m = el.dataset.market, code = el.dataset.code;
+      titleEl.textContent = code; subEl.textContent = m + ' · 加载中...';
+      bodyEl.innerHTML = '<div class="dim small mono">LOADING...</div>';
+      insp.classList.add('open'); insp.setAttribute('aria-hidden', 'false');
+      const r = await fetch(`/api/stock?market=${{encodeURIComponent(m)}}&code=${{encodeURIComponent(code)}}`);
+      curData = await r.json(); curTf = 'daily';
+      titleEl.textContent = `${{curData.name}} (${{curData.code}})`;
+      subEl.textContent = `${{curData.market}} · ${{curData.etf_name || ''}}`;
+      paintInspector();
+    }});
+  }});
+}})();
+</script>
 </body></html>"""
 
 
@@ -528,6 +776,17 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
             qs = parse_qs(parsed.query)
             if parsed.path == "/health":
                 self._send(200, "text/plain; charset=utf-8", "ok")
+                return
+            if parsed.path == "/api/stock":
+                mkt = qs.get("market", ["CN"])[0].upper()
+                code = qs.get("code", [""])[0].strip()
+                if mkt not in ("CN", "US") or not code:
+                    self._send(400, "application/json; charset=utf-8", json.dumps({"error": "missing market or code"}))
+                    return
+                results, ledgers = get_results(mkt, force=False)
+                state, recent = ledgers[mkt]
+                payload = build_stock_detail_payload(results[0], code, state=state, decisions=recent, fetch_30m=True)
+                self._send(200, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False))
                 return
             force = qs.get("refresh", ["0"])[0] == "1"
             mkt = qs.get("m", ["ALL"])[0].upper()

@@ -126,13 +126,13 @@ def test_wyckoff_spring_buy():
 
 
 def test_dashboard_html_renders_structured_sections():
-    from etf_pullback.cli import MarketScanResult, render_dashboard_html
+    from etf_pullback.cli import MarketScanResult, build_stock_detail_payload, render_dashboard_html
+    from etf_pullback.decision import DecisionRecord
 
     sec = SectorEval("512800", "银行ETF", 0.90, 0.89, 0.876, 0.012, 0.078, 0.045, True, 1.0, True)
     pos = calculate_position(13.63, 13.40, capital=500_000, lot_size=100)
-    sig = evaluate_stock_in_sector(
-        "600919", "江苏银行", _make_uptrend_df(80, start=10.0, step=0.05), sec, capital=500_000, lot_size=100
-    )
+    stock_df = _make_uptrend_df(80, start=10.0, step=0.05)
+    sig = evaluate_stock_in_sector("600919", "江苏银行", stock_df, sec, capital=500_000, lot_size=100)
     res = MarketScanResult(
         market="CN",
         as_of_date="2026-12-08",
@@ -144,12 +144,20 @@ def test_dashboard_html_renders_structured_sections():
         top_sectors=[sec],
         buy_signals=[],
         watch_signals=[sig] if sig else [],
+        quotes={"600919": stock_df},
     )
     doc = render_dashboard_html([res], active_market="CN")
     assert "ETF Pullback Scanner" in doc
-    assert "行业 ETF 动量榜" in doc
+    assert "主战场行业 ETF" in doc
+    assert 'id="inspector"' in doc
     assert "510300" in doc
     assert pos.valid is True
+
+    rec = DecisionRecord("2026-12-08", "CN", "BUY", "600919", "江苏银行", 13.63, 1000, 13630.0, 0.0, "test", 500000.0)
+    payload = build_stock_detail_payload(res, "600919", decisions=[rec], fetch_30m=False)
+    assert payload["code"] == "600919"
+    assert len(payload["daily"]) == 80
+    assert payload["markers"][0]["kind"] == "buy"
 
 
 def test_autonomous_decision_lifecycle(tmp_path):
