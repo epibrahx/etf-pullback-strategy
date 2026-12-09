@@ -19,6 +19,10 @@
    - `decision.py` executes exits/stop-adjustments **before** new entries (`SELL_STOP` → `SELL_ETF_EXIT` → `SELL_MA20` → `SELL_CLIMAX_HALF` → `MOVE_STOP_BE` → `BUY`).
    - **Idempotency invariant**: `run_decision_cycle` checks `portfolio.last_run_date == scan_res.as_of_date` so re-running scans or refreshing the web dashboard on the same trading day never double-trades.
 
+3. **UI Aesthetic Invariant (Keep Minimalist Hairline Terminal Style)**:
+   - The user explicitly approved the current minimalist hairline dark terminal aesthetic (`#0c0d10` background, `1px` `#20232b` rules, `JetBrains Mono` `tabular-nums`, single-row ticker strip, borderless tables, `2px` green left-accent signal rows).
+   - **Do NOT** reintroduce rounded card stacks, colorful pill badges, decorative logo blocks, emojis, or generic AI dashboard templates.
+
 ---
 
 ## 2. Repository Map
