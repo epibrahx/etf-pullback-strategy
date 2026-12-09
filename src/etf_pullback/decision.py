@@ -76,6 +76,19 @@ class DecisionRecord:
     equity_after: float
 
 
+@dataclass(frozen=True)
+class SmartOrder:
+    category: str  # "STOP_LOSS" | "TAKE_PROFIT" | "BUY_TRIGGER" | "BUY_NOW"
+    code: str
+    name: str
+    etf_name: str
+    trigger_cond: str
+    action_text: str
+    shares: int
+    amount: float
+    linked_risk: str
+
+
 def load_portfolio(path: Path, market: str, currency: str, capital: float, lot_size: int) -> PortfolioState:
     if not path.exists():
         return PortfolioState(
@@ -396,3 +409,95 @@ def render_journal_markdown(state: PortfolioState, recent_records: list[Decision
             )
     lines.append("")
     return "\n".join(lines)
+
+
+def build_smart_orders(scan_res: Any, state: PortfolioState | None) -> list[SmartOrder]:
+    """Generate broker-ready conditional order specs (stop-loss, take-profit, and pullback buy triggers)."""
+    orders: list[SmartOrder] = []
+    quotes: dict[str, pd.DataFrame] = getattr(scan_res, "quotes", {}) or {}
+    cur = scan_res.currency
+    lot_size = state.lot_size if state else (100 if scan_res.market == "CN" else 1)
+
+    # 1. Protective stop-loss & trailing take-profit orders for held positions
+    if state:
+        for p in state.positions:
+            orders.append(SmartOrder(
+                category="STOP_LOSS",
+                code=p.code,
+                name=p.name,
+                etf_name=p.etf_name,
+                trigger_cond=f"现价 <= {p.current_stop:.2f}",
+                action_text=f"市价/限价全卖 {p.shares:,} 股",
+                shares=p.shares,
+                amount=p.shares * p.current_stop,
+                linked_risk=f"硬止损防守 ({'已保本' if p.breakeven_moved else '初始止损'})",
+            ))
+
+            stock_stats = _ma(quotes.get(p.code), 20)
+            if stock_stats is not None:
+                _, ma20 = stock_stats
+                ma20_exit = round(ma20 * 0.99, 2)
+                if ma20_exit > p.current_stop:
+                    orders.append(SmartOrder(
+                        category="TAKE_PROFIT",
+                        code=p.code,
+                        name=p.name,
+                        etf_name=p.etf_name,
+                        trigger_cond=f"收盘 < {ma20_exit:.2f} (MA20破位)",
+                        action_text=f"趋势止盈全卖 {p.shares:,} 股",
+                        shares=p.shares,
+                        amount=p.shares * ma20_exit,
+                        linked_risk=f"日线 MA20={ma20:.2f} 移动止盈",
+                    ))
+                if not p.half_taken and p.shares >= 2 * lot_size:
+                    half_shares = ((p.shares // lot_size) // 2) * lot_size
+                    climax_px = round(ma20 * 1.20, 2)
+                    orders.append(SmartOrder(
+                        category="TAKE_PROFIT",
+                        code=p.code,
+                        name=p.name,
+                        etf_name=p.etf_name,
+                        trigger_cond=f"现价 >= {climax_px:.2f} (+20%高潮)",
+                        action_text=f"高潮止盈减半 {half_shares:,} 股",
+                        shares=half_shares,
+                        amount=half_shares * climax_px,
+                        linked_risk="兑现50%利润，余仓沿MA20持有",
+                    ))
+
+    # 2. Immediate confirmed buy orders
+    held_codes = {p.code for p in state.positions} if state else set()
+    for sig in scan_res.buy_signals:
+        if sig.code in held_codes or not sig.position.valid:
+            continue
+        p = sig.position
+        orders.append(SmartOrder(
+            category="BUY_NOW",
+            code=sig.code,
+            name=sig.name,
+            etf_name=sig.etf_name,
+            trigger_cond=f"尾盘确认 (现价 {sig.close:.2f})",
+            action_text=f"买入 {p.shares:,} 股 ({cur}{p.amount:,.0f})",
+            shares=p.shares,
+            amount=p.amount,
+            linked_risk=f"成交即挂止损 {p.stop_price:.2f} (-{p.stop_pct:.1%}) · 1R={p.breakeven_price:.2f}",
+        ))
+
+    # 3. Pre-staged ambush buy triggers for valid watchlist candidates
+    for sig in scan_res.watch_signals:
+        if sig.code in held_codes or not sig.position.valid:
+            continue
+        p = sig.position
+        trigger_px = round(max(sig.support_level, sig.m30.ma20 if sig.m30 else sig.support_level) * 1.002, 2)
+        orders.append(SmartOrder(
+            category="BUY_TRIGGER",
+            code=sig.code,
+            name=sig.name,
+            etf_name=sig.etf_name,
+            trigger_cond=f"回踩企稳 >= {trigger_px:.2f} (破 {p.stop_price:.2f} 撤单)",
+            action_text=f"条件买入 {p.shares:,} 股 ({cur}{p.amount:,.0f})",
+            shares=p.shares,
+            amount=p.amount,
+            linked_risk=f"挂止损 {p.stop_price:.2f} (-{p.stop_pct:.1%}) · 1R={p.breakeven_price:.2f}",
+        ))
+
+    return orders

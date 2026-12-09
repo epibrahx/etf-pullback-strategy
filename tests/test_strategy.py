@@ -289,3 +289,32 @@ def test_joinquant_script_compiles_and_runs_with_mock_api():
     mod.initialize(ctx)
     mod.pre_market_scan(ctx)
     mod.tail_trade(ctx)
+
+
+def test_smart_orders_generation():
+    from etf_pullback.cli import MarketScanResult
+    from etf_pullback.decision import PortfolioState, Position, build_smart_orders
+
+    sec = SectorEval("512800", "银行ETF", 0.90, 0.89, 0.876, 0.012, 0.078, 0.045, True, 1.0, True)
+    df_watch = _make_uptrend_df(80, start=10.0, step=0.05)
+    sig_watch = evaluate_stock_in_sector("600919", "江苏银行", df_watch, sec, capital=500_000, lot_size=100)
+
+    held_df = _make_uptrend_df(30, start=25.0, step=0.1)
+    held_pos = Position(
+        code="601225", name="陕西煤业", etf_code="512890", etf_name="红利低波ETF",
+        entry_date="2026-12-08", entry_price=28.52, shares=2500,
+        initial_stop=26.53, current_stop=26.53, breakeven_price=30.51, last_price=28.91,
+    )
+    state = PortfolioState(market="CN", currency="¥", initial_capital=500_000.0, cash=428_700.0, lot_size=100, positions=[held_pos])
+    scan = MarketScanResult(
+        market="CN", as_of_date="2026-12-09", capital=500_000.0, currency="¥",
+        regime_bullish=True, benchmarks=[], all_sectors=[sec], top_sectors=[sec],
+        buy_signals=[], watch_signals=[sig_watch] if sig_watch else [],
+        quotes={"601225": held_df},
+    )
+    orders = build_smart_orders(scan, state)
+    cats = {o.category for o in orders}
+    assert "STOP_LOSS" in cats
+    assert "TAKE_PROFIT" in cats
+    if sig_watch:
+        assert "BUY_TRIGGER" in cats

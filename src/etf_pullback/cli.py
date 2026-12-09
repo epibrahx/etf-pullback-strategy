@@ -13,6 +13,8 @@ from etf_pullback.data import fetch_cn_30m_batch, fetch_cn_batch, fetch_live_pri
 from etf_pullback.decision import (
     DecisionRecord,
     PortfolioState,
+    SmartOrder,
+    build_smart_orders,
     load_recent_decisions,
     render_journal_markdown,
     run_decision_cycle,
@@ -315,6 +317,38 @@ def build_stock_detail_payload(
     }
 
 
+def _render_smart_orders_block(market: str, orders: list[SmartOrder]) -> str:
+    if not orders:
+        return ""
+    tag_map = {
+        "STOP_LOSS": ("neg", "止损单"),
+        "TAKE_PROFIT": ("pos", "止盈单"),
+        "BUY_NOW": ("pos", "立即买"),
+        "BUY_TRIGGER": ("muted", "埋伏买"),
+    }
+    rows = []
+    for o in orders:
+        cls, label = tag_map.get(o.category, ("muted", o.category))
+        copy_txt = f"[{label}] {o.code} {o.name} | 触发: {o.trigger_cond} | 动作: {o.action_text} | 风控: {o.linked_risk}"
+        rows.append(
+            f"""<tr class="clickable-row" data-market="{market}" data-code="{html.escape(o.code)}">
+              <td class="mono {cls}">{label}</td>
+              <td><span class="strong">{html.escape(o.name)}</span> <span class="mono dim">{html.escape(o.code)}</span></td>
+              <td class="mono small">{html.escape(o.trigger_cond)}</td>
+              <td class="mono small">{html.escape(o.action_text)}</td>
+              <td class="small muted">{html.escape(o.linked_risk)}</td>
+              <td class="num"><button type="button" class="copy-btn mono" data-copy="{html.escape(copy_txt)}">COPY</button></td>
+            </tr>"""
+        )
+    return f"""<div class="band">
+      <div class="block-title"><span>3. 券商智能策略单（可直接填入 APP 条件单）</span><span class="mono dim small">{len(orders)} ORDERS</span></div>
+      <table>
+        <thead><tr><th>类型</th><th>标的</th><th>触发条件</th><th>委托动作</th><th>联动风控</th><th class="num">指令</th></tr></thead>
+        <tbody>{"".join(rows)}</tbody>
+      </table>
+    </div>"""
+
+
 def _render_ledger_block(market: str, state: PortfolioState | None, recent: list[DecisionRecord]) -> str:
     if state is None:
         return ""
@@ -377,7 +411,7 @@ def _render_ledger_block(market: str, state: PortfolioState | None, recent: list
 
     return f"""<div class="ledger-wrap">
       <div class="block-title">
-        <span>3. 自动决策账本与操作流水</span>
+        <span>4. 自动决策账本与操作流水</span>
         <span class="mono small">EQUITY <span class="{eq_cls}">{cur}{state.total_equity:,.0f} ({total_ret:+.1%})</span> · CASH {cur}{state.cash:,.0f} · REALIZED <span class="{re_cls}">{cur}{state.realized_pnl:+,.0f}</span> · UNREALIZED <span class="{un_cls}">{cur}{unrealized:+,.0f} ({unrealized_pct:+.1%})</span></span>
       </div>
       <div class="ledger-grid">
@@ -525,6 +559,7 @@ def _render_market_section(
         {buy_html}
         <div class="watch-wrap">{watch_html}</div>
       </div>
+      {_render_smart_orders_block(res.market, build_smart_orders(res, state))}
       {_render_ledger_block(res.market, state, recent_decisions or [])}
     </section>"""
 
@@ -607,6 +642,8 @@ def render_dashboard_html(
   .insp-hdr {{ display:flex; justify-content:space-between; align-items:center; padding:14px 18px; border-bottom:1px solid var(--line); }}
   .insp-body {{ padding:16px 18px 32px; overflow-y:auto; display:flex; flex-direction:column; gap:18px; }}
   .insp-close {{ background:none; border:1px solid var(--line-hi); color:var(--muted); padding:4px 10px; font-size:12px; cursor:pointer; border-radius:4px; }}
+  .copy-btn {{ background:none; border:1px solid var(--line-hi); color:var(--muted); padding:2px 8px; font-size:10px; cursor:pointer; border-radius:3px; }}
+  .copy-btn:hover {{ color:var(--text); border-color:var(--muted); }}
   .tf-tabs {{ display:flex; gap:4px; }}
   .tf-btn {{ background:none; border:1px solid var(--line); color:var(--muted); padding:3px 10px; font-size:11px; cursor:pointer; border-radius:3px; }}
   .tf-btn.active {{ border-color:var(--text); color:var(--text); }}
@@ -731,6 +768,12 @@ def render_dashboard_html(
     bodyEl.querySelectorAll('.tf-btn').forEach(btn => btn.onclick = () => {{ curTf = btn.dataset.tf; paintInspector(); }});
   }}
 
+  document.querySelectorAll('.copy-btn').forEach(btn => {{
+    btn.addEventListener('click', async e => {{
+      e.stopPropagation();
+      try {{ await navigator.clipboard.writeText(btn.dataset.copy); btn.textContent = 'COPIED'; setTimeout(() => btn.textContent = 'COPY', 1200); }} catch {{}}
+    }});
+  }});
   document.querySelectorAll('.clickable-row').forEach(el => {{
     el.addEventListener('click', async () => {{
       const m = el.dataset.market, code = el.dataset.code;
