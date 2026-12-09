@@ -1,4 +1,5 @@
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 import json
 from pathlib import Path
 from typing import Any
@@ -76,17 +77,23 @@ class DecisionRecord:
     equity_after: float
 
 
-@dataclass(frozen=True)
+@dataclass
 class SmartOrder:
-    category: str  # "STOP_LOSS" | "TAKE_PROFIT" | "BUY_TRIGGER" | "BUY_NOW"
+    order_id: str
+    category: str  # "STOP_LOSS" | "CLIMAX_HALF" | "MOVE_BE" | "BUY_TRIGGER"
     code: str
     name: str
+    etf_code: str
     etf_name: str
-    trigger_cond: str
-    action_text: str
+    trigger_price: float
+    trigger_op: str  # "<=" | ">="
+    invalidate_price: float | None
     shares: int
-    amount: float
-    linked_risk: str
+    stop_price: float
+    breakeven_price: float
+    status: str = "ACTIVE"  # "ACTIVE" | "FILLED" | "CANCELLED"
+    note: str = ""
+    updated_at: str = ""
 
 
 def load_portfolio(path: Path, market: str, currency: str, capital: float, lot_size: int) -> PortfolioState:
@@ -411,93 +418,278 @@ def render_journal_markdown(state: PortfolioState, recent_records: list[Decision
     return "\n".join(lines)
 
 
-def build_smart_orders(scan_res: Any, state: PortfolioState | None) -> list[SmartOrder]:
-    """Generate broker-ready conditional order specs (stop-loss, take-profit, and pullback buy triggers)."""
-    orders: list[SmartOrder] = []
-    quotes: dict[str, pd.DataFrame] = getattr(scan_res, "quotes", {}) or {}
-    cur = scan_res.currency
-    lot_size = state.lot_size if state else (100 if scan_res.market == "CN" else 1)
+def load_orders(path: Path) -> list[SmartOrder]:
+    if not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return [SmartOrder(**o) for o in raw]
 
-    # 1. Protective stop-loss & trailing take-profit orders for held positions
-    if state:
-        for p in state.positions:
-            orders.append(SmartOrder(
-                category="STOP_LOSS",
+
+def save_orders(path: Path, orders: list[SmartOrder]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([asdict(o) for o in orders], ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def sync_smart_orders(scan_res: Any, state: PortfolioState, state_dir: Path) -> list[SmartOrder]:
+    """Maintain persistent ACTIVE smart conditional orders for held positions and watchlist candidates."""
+    mkt = scan_res.market.lower()
+    orders_path = state_dir / f"orders_{mkt}.json"
+    existing = load_orders(orders_path)
+    # Keep recent terminal records (last 15 FILLED/CANCELLED) for audit display; rebuild ACTIVE set cleanly
+    history = [o for o in existing if o.status != "ACTIVE"][-15:]
+    quotes: dict[str, pd.DataFrame] = getattr(scan_res, "quotes", {}) or {}
+    lot_size = state.lot_size if state else (100 if scan_res.market == "CN" else 1)
+    now_str = scan_res.as_of_date
+    active: list[SmartOrder] = []
+
+    for p in state.positions:
+        active.append(SmartOrder(
+            order_id=f"SL-{p.code}",
+            category="STOP_LOSS",
+            code=p.code,
+            name=p.name,
+            etf_code=p.etf_code,
+            etf_name=p.etf_name,
+            trigger_price=round(p.current_stop, 2),
+            trigger_op="<=",
+            invalidate_price=None,
+            shares=p.shares,
+            stop_price=round(p.current_stop, 2),
+            breakeven_price=round(p.breakeven_price, 2),
+            status="ACTIVE",
+            note=f"硬止损全仓卖出 ({'已保本' if p.breakeven_moved else '初始止损'})",
+            updated_at=now_str,
+        ))
+        if not p.breakeven_moved:
+            active.append(SmartOrder(
+                order_id=f"BE-{p.code}",
+                category="MOVE_BE",
                 code=p.code,
                 name=p.name,
+                etf_code=p.etf_code,
                 etf_name=p.etf_name,
-                trigger_cond=f"现价 <= {p.current_stop:.2f}",
-                action_text=f"市价/限价全卖 {p.shares:,} 股",
+                trigger_price=round(p.breakeven_price, 2),
+                trigger_op=">=",
+                invalidate_price=None,
                 shares=p.shares,
-                amount=p.shares * p.current_stop,
-                linked_risk=f"硬止损防守 ({'已保本' if p.breakeven_moved else '初始止损'})",
+                stop_price=round(p.entry_price, 2),
+                breakeven_price=round(p.breakeven_price, 2),
+                status="ACTIVE",
+                note=f"触达1R自动将止损上移至成本 {p.entry_price:.2f}",
+                updated_at=now_str,
+            ))
+        stock_stats = _ma(quotes.get(p.code), 20)
+        if stock_stats is not None and not p.half_taken and p.shares >= 2 * lot_size:
+            _, ma20 = stock_stats
+            half_shares = ((p.shares // lot_size) // 2) * lot_size
+            climax_px = round(ma20 * 1.20, 2)
+            active.append(SmartOrder(
+                order_id=f"TP-{p.code}",
+                category="CLIMAX_HALF",
+                code=p.code,
+                name=p.name,
+                etf_code=p.etf_code,
+                etf_name=p.etf_name,
+                trigger_price=climax_px,
+                trigger_op=">=",
+                invalidate_price=None,
+                shares=half_shares,
+                stop_price=round(p.current_stop, 2),
+                breakeven_price=round(p.breakeven_price, 2),
+                status="ACTIVE",
+                note="偏离MA20达+20%高潮自动减半仓",
+                updated_at=now_str,
             ))
 
-            stock_stats = _ma(quotes.get(p.code), 20)
-            if stock_stats is not None:
-                _, ma20 = stock_stats
-                ma20_exit = round(ma20 * 0.99, 2)
-                if ma20_exit > p.current_stop:
-                    orders.append(SmartOrder(
-                        category="TAKE_PROFIT",
-                        code=p.code,
-                        name=p.name,
-                        etf_name=p.etf_name,
-                        trigger_cond=f"收盘 < {ma20_exit:.2f} (MA20破位)",
-                        action_text=f"趋势止盈全卖 {p.shares:,} 股",
-                        shares=p.shares,
-                        amount=p.shares * ma20_exit,
-                        linked_risk=f"日线 MA20={ma20:.2f} 移动止盈",
-                    ))
-                if not p.half_taken and p.shares >= 2 * lot_size:
-                    half_shares = ((p.shares // lot_size) // 2) * lot_size
-                    climax_px = round(ma20 * 1.20, 2)
-                    orders.append(SmartOrder(
-                        category="TAKE_PROFIT",
-                        code=p.code,
-                        name=p.name,
-                        etf_name=p.etf_name,
-                        trigger_cond=f"现价 >= {climax_px:.2f} (+20%高潮)",
-                        action_text=f"高潮止盈减半 {half_shares:,} 股",
-                        shares=half_shares,
-                        amount=half_shares * climax_px,
-                        linked_risk="兑现50%利润，余仓沿MA20持有",
-                    ))
-
-    # 2. Immediate confirmed buy orders
-    held_codes = {p.code for p in state.positions} if state else set()
-    for sig in scan_res.buy_signals:
-        if sig.code in held_codes or not sig.position.valid:
-            continue
-        p = sig.position
-        orders.append(SmartOrder(
-            category="BUY_NOW",
-            code=sig.code,
-            name=sig.name,
-            etf_name=sig.etf_name,
-            trigger_cond=f"尾盘确认 (现价 {sig.close:.2f})",
-            action_text=f"买入 {p.shares:,} 股 ({cur}{p.amount:,.0f})",
-            shares=p.shares,
-            amount=p.amount,
-            linked_risk=f"成交即挂止损 {p.stop_price:.2f} (-{p.stop_pct:.1%}) · 1R={p.breakeven_price:.2f}",
-        ))
-
-    # 3. Pre-staged ambush buy triggers for valid watchlist candidates
+    held_codes = {p.code for p in state.positions}
     for sig in scan_res.watch_signals:
         if sig.code in held_codes or not sig.position.valid:
             continue
         p = sig.position
         trigger_px = round(max(sig.support_level, sig.m30.ma20 if sig.m30 else sig.support_level) * 1.002, 2)
-        orders.append(SmartOrder(
+        active.append(SmartOrder(
+            order_id=f"BUY-{sig.code}-{now_str}",
             category="BUY_TRIGGER",
             code=sig.code,
             name=sig.name,
+            etf_code=sig.etf_code,
             etf_name=sig.etf_name,
-            trigger_cond=f"回踩企稳 >= {trigger_px:.2f} (破 {p.stop_price:.2f} 撤单)",
-            action_text=f"条件买入 {p.shares:,} 股 ({cur}{p.amount:,.0f})",
+            trigger_price=trigger_px,
+            trigger_op=">=",
+            invalidate_price=round(p.stop_price, 2),
             shares=p.shares,
-            amount=p.amount,
-            linked_risk=f"挂止损 {p.stop_price:.2f} (-{p.stop_pct:.1%}) · 1R={p.breakeven_price:.2f}",
+            stop_price=round(p.stop_price, 2),
+            breakeven_price=round(p.breakeven_price, 2),
+            status="ACTIVE",
+            note=f"回踩企稳自动买入，成交后自动挂止损 {p.stop_price:.2f}",
+            updated_at=now_str,
         ))
 
-    return orders
+    merged = active + history
+    save_orders(orders_path, merged)
+    return merged
+
+
+def process_intraday_orders(
+    market: str,
+    state_dir: Path,
+    live_prices: dict[str, float],
+    now_str: str | None = None,
+) -> tuple[PortfolioState, list[SmartOrder], list[DecisionRecord]]:
+    """Execute triggered ACTIVE conditional orders against live intraday prices."""
+    mkt = market.lower()
+    portfolio_path = state_dir / f"portfolio_{mkt}.json"
+    decisions_path = state_dir / f"decisions_{mkt}.jsonl"
+    orders_path = state_dir / f"orders_{mkt}.json"
+
+    cur = "¥" if mkt == "cn" else "$"
+    cap = 500_000.0 if mkt == "cn" else 100_000.0
+    lot_size = 100 if mkt == "cn" else 1
+    state = load_portfolio(portfolio_path, market.upper(), cur, cap, lot_size)
+    orders = load_orders(orders_path)
+    if not orders:
+        return state, orders, []
+
+    ts = now_str or datetime.now().strftime("%Y-%m-%d %H:%M")
+    trade_date = ts[:10]
+    new_records: list[DecisionRecord] = []
+    spawned_orders: list[SmartOrder] = []
+    cancelled_codes: set[str] = set()
+
+    # Always refresh held positions' mark-to-market first
+    mtm_changed = sync_positions_live_prices(state, live_prices)
+
+    # 1. Process protective & take-profit orders first
+    for o in orders:
+        if o.status != "ACTIVE" or o.category == "BUY_TRIGGER":
+            continue
+        px = live_prices.get(o.code, 0.0)
+        if px <= 0:
+            continue
+        pos = next((p for p in state.positions if p.code == o.code), None)
+        if pos is None:
+            o.status = "CANCELLED"
+            o.updated_at = ts
+            continue
+
+        if o.category == "STOP_LOSS" and px <= o.trigger_price:
+            proceeds = pos.shares * px
+            pnl = (px - pos.entry_price) * pos.shares
+            state.cash += proceeds
+            state.realized_pnl += pnl
+            state.positions = [p for p in state.positions if p.code != o.code]
+            o.status = "FILLED"
+            o.updated_at = ts
+            cancelled_codes.add(o.code)
+            new_records.append(DecisionRecord(
+                trade_date, state.market, "AUTO_STOP", o.code, o.name, px, pos.shares, proceeds, pnl,
+                f"智能止损单盘中触发 ({px:.2f} <= {o.trigger_price:.2f}) 自动清仓", state.total_equity,
+            ))
+        elif o.category == "MOVE_BE" and px >= o.trigger_price and not pos.breakeven_moved:
+            pos.current_stop = max(pos.current_stop, pos.entry_price)
+            pos.breakeven_moved = True
+            o.status = "FILLED"
+            o.updated_at = ts
+            for sl in orders:
+                if sl.status == "ACTIVE" and sl.category == "STOP_LOSS" and sl.code == o.code:
+                    sl.trigger_price = round(pos.current_stop, 2)
+                    sl.stop_price = round(pos.current_stop, 2)
+                    sl.note = "硬止损全仓卖出 (已保本)"
+                    sl.updated_at = ts
+            new_records.append(DecisionRecord(
+                trade_date, state.market, "AUTO_MOVE_BE", o.code, o.name, px, pos.shares, pos.market_value, 0.0,
+                f"智能保本单触发 ({px:.2f} >= {o.trigger_price:.2f})，止损自动上移至成本 {pos.entry_price:.2f}",
+                state.total_equity,
+            ))
+        elif o.category == "CLIMAX_HALF" and px >= o.trigger_price and not pos.half_taken:
+            sell_shares = min(o.shares, pos.shares)
+            if sell_shares > 0:
+                proceeds = sell_shares * px
+                pnl = (px - pos.entry_price) * sell_shares
+                pos.shares -= sell_shares
+                pos.half_taken = True
+                state.cash += proceeds
+                state.realized_pnl += pnl
+                o.status = "FILLED"
+                o.updated_at = ts
+                for sl in orders:
+                    if sl.status == "ACTIVE" and sl.category == "STOP_LOSS" and sl.code == o.code:
+                        sl.shares = pos.shares
+                        sl.updated_at = ts
+                new_records.append(DecisionRecord(
+                    trade_date, state.market, "AUTO_CLIMAX_HALF", o.code, o.name, px, sell_shares, proceeds, pnl,
+                    f"智能高潮单触发 ({px:.2f} >= {o.trigger_price:.2f}) 自动减半止盈", state.total_equity,
+                ))
+
+    if cancelled_codes:
+        for o in orders:
+            if o.status == "ACTIVE" and o.code in cancelled_codes:
+                o.status = "CANCELLED"
+                o.updated_at = ts
+
+    # 2. Process ambush BUY_TRIGGER orders
+    held_codes = {p.code for p in state.positions}
+    for o in orders:
+        if o.status != "ACTIVE" or o.category != "BUY_TRIGGER":
+            continue
+        px = live_prices.get(o.code, 0.0)
+        if px <= 0:
+            continue
+        if o.code in held_codes:
+            o.status = "CANCELLED"
+            o.updated_at = ts
+            continue
+        if o.invalidate_price is not None and px <= o.invalidate_price:
+            o.status = "CANCELLED"
+            o.updated_at = ts
+            new_records.append(DecisionRecord(
+                trade_date, state.market, "ORDER_CANCELLED", o.code, o.name, px, 0, 0.0, 0.0,
+                f"智能埋伏单破位撤单 ({px:.2f} <= {o.invalidate_price:.2f})", state.total_equity,
+            ))
+            continue
+        if px >= o.trigger_price:
+            affordable_lots = int(state.cash // (px * state.lot_size))
+            shares = min(o.shares, affordable_lots * state.lot_size)
+            if shares < state.lot_size:
+                continue
+            cost = shares * px
+            state.cash -= cost
+            new_pos = Position(
+                code=o.code, name=o.name, etf_code=o.etf_code, etf_name=o.etf_name,
+                entry_date=trade_date, entry_price=px, shares=shares,
+                initial_stop=o.stop_price, current_stop=o.stop_price, breakeven_price=o.breakeven_price,
+                last_price=px, highest_close=px,
+            )
+            state.positions.append(new_pos)
+            held_codes.add(o.code)
+            o.status = "FILLED"
+            o.updated_at = ts
+            new_records.append(DecisionRecord(
+                trade_date, state.market, "AUTO_BUY", o.code, o.name, px, shares, cost, 0.0,
+                f"智能埋伏单盘中触发 ({px:.2f} >= {o.trigger_price:.2f}) 自动成交，派生止损 {o.stop_price:.2f}",
+                state.total_equity,
+            ))
+            # Auto-spawn protective SL & BE orders immediately after fill
+            spawned_orders.extend([
+                SmartOrder(
+                    order_id=f"SL-{o.code}", category="STOP_LOSS", code=o.code, name=o.name,
+                    etf_code=o.etf_code, etf_name=o.etf_name, trigger_price=o.stop_price,
+                    trigger_op="<=", invalidate_price=None, shares=shares,
+                    stop_price=o.stop_price, breakeven_price=o.breakeven_price,
+                    status="ACTIVE", note="硬止损全仓卖出 (自动派生)", updated_at=ts,
+                ),
+                SmartOrder(
+                    order_id=f"BE-{o.code}", category="MOVE_BE", code=o.code, name=o.name,
+                    etf_code=o.etf_code, etf_name=o.etf_name, trigger_price=o.breakeven_price,
+                    trigger_op=">=", invalidate_price=None, shares=shares,
+                    stop_price=round(px, 2), breakeven_price=o.breakeven_price,
+                    status="ACTIVE", note=f"触达1R自动将止损上移至成本 {px:.2f}", updated_at=ts,
+                ),
+            ])
+
+    orders = spawned_orders + orders
+    if new_records or mtm_changed or spawned_orders:
+        save_portfolio(portfolio_path, state)
+        save_orders(orders_path, orders)
+        append_decisions(decisions_path, new_records)
+    return state, orders, new_records

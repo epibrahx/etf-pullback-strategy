@@ -1,11 +1,12 @@
 import argparse
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
+import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -14,12 +15,12 @@ from etf_pullback.decision import (
     DecisionRecord,
     PortfolioState,
     SmartOrder,
-    build_smart_orders,
+    load_orders,
     load_recent_decisions,
+    process_intraday_orders,
     render_journal_markdown,
     run_decision_cycle,
-    save_portfolio,
-    sync_positions_live_prices,
+    sync_smart_orders,
 )
 from etf_pullback.strategy import (
     SectorEval,
@@ -321,29 +322,36 @@ def _render_smart_orders_block(market: str, orders: list[SmartOrder]) -> str:
     if not orders:
         return ""
     tag_map = {
-        "STOP_LOSS": ("neg", "止损单"),
-        "TAKE_PROFIT": ("pos", "止盈单"),
-        "BUY_NOW": ("pos", "立即买"),
-        "BUY_TRIGGER": ("muted", "埋伏买"),
+        "STOP_LOSS": ("neg", "自动止损"),
+        "MOVE_BE": ("muted", "自动保本"),
+        "CLIMAX_HALF": ("pos", "高潮减半"),
+        "BUY_TRIGGER": ("pos", "埋伏买入"),
     }
+    status_map = {
+        "ACTIVE": ("pos", "监控中"),
+        "FILLED": ("muted", "已成交"),
+        "CANCELLED": ("dim", "已撤单"),
+    }
+    active_cnt = sum(1 for o in orders if o.status == "ACTIVE")
     rows = []
-    for o in orders:
+    for o in orders[:20]:
         cls, label = tag_map.get(o.category, ("muted", o.category))
-        copy_txt = f"[{label}] {o.code} {o.name} | 触发: {o.trigger_cond} | 动作: {o.action_text} | 风控: {o.linked_risk}"
+        st_cls, st_label = status_map.get(o.status, ("muted", o.status))
+        inv_txt = f" (破 {o.invalidate_price:.2f} 撤)" if o.invalidate_price else ""
         rows.append(
             f"""<tr class="clickable-row" data-market="{market}" data-code="{html.escape(o.code)}">
               <td class="mono {cls}">{label}</td>
               <td><span class="strong">{html.escape(o.name)}</span> <span class="mono dim">{html.escape(o.code)}</span></td>
-              <td class="mono small">{html.escape(o.trigger_cond)}</td>
-              <td class="mono small">{html.escape(o.action_text)}</td>
-              <td class="small muted">{html.escape(o.linked_risk)}</td>
-              <td class="num"><button type="button" class="copy-btn mono" data-copy="{html.escape(copy_txt)}">COPY</button></td>
+              <td class="mono small">{o.trigger_op} {o.trigger_price:.2f}{inv_txt}</td>
+              <td class="mono num">{o.shares:,}</td>
+              <td class="mono small {st_cls}">{st_label}</td>
+              <td class="small muted">{html.escape(o.note)}</td>
             </tr>"""
         )
     return f"""<div class="band">
-      <div class="block-title"><span>3. 券商智能策略单（可直接填入 APP 条件单）</span><span class="mono dim small">{len(orders)} ORDERS</span></div>
+      <div class="block-title"><span>3. 自动托管智能策略单（盘中触价自动成交）</span><span class="mono dim small">{active_cnt} ACTIVE · {len(orders)} TOTAL</span></div>
       <table>
-        <thead><tr><th>类型</th><th>标的</th><th>触发条件</th><th>委托动作</th><th>联动风控</th><th class="num">指令</th></tr></thead>
+        <thead><tr><th>类型</th><th>标的</th><th>触发条件</th><th class="num">股数</th><th>状态</th><th>执行逻辑</th></tr></thead>
         <tbody>{"".join(rows)}</tbody>
       </table>
     </div>"""
@@ -425,6 +433,7 @@ def _render_market_section(
     res: MarketScanResult,
     state: PortfolioState | None = None,
     recent_decisions: list[DecisionRecord] | None = None,
+    orders: list[SmartOrder] | None = None,
 ) -> str:
     mkt_label = "A-Share (CN)" if res.market == "CN" else "US Equities (US)"
     cur = res.currency
@@ -559,7 +568,7 @@ def _render_market_section(
         {buy_html}
         <div class="watch-wrap">{watch_html}</div>
       </div>
-      {_render_smart_orders_block(res.market, build_smart_orders(res, state))}
+      {_render_smart_orders_block(res.market, orders or [])}
       {_render_ledger_block(res.market, state, recent_decisions or [])}
     </section>"""
 
@@ -567,14 +576,15 @@ def _render_market_section(
 def render_dashboard_html(
     results: list[MarketScanResult],
     active_market: str = "ALL",
-    ledgers: dict[str, tuple[PortfolioState, list[DecisionRecord]]] | None = None,
+    ledgers: dict[str, tuple[PortfolioState, list[DecisionRecord], list[SmartOrder]]] | None = None,
 ) -> str:
     ledger_map = ledgers or {}
     sections_html = "".join(
         _render_market_section(
             r,
-            state=ledger_map.get(r.market, (None, []))[0],
-            recent_decisions=ledger_map.get(r.market, (None, []))[1],
+            state=ledger_map.get(r.market, (None, [], []))[0],
+            recent_decisions=ledger_map.get(r.market, (None, [], []))[1],
+            orders=ledger_map.get(r.market, (None, [], []))[2],
         )
         for r in results
     )
@@ -797,11 +807,22 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
     lock = threading.Lock()
     cache: dict[str, MarketScanResult] = {}
 
-    def get_results(mkt: str, force: bool = False) -> tuple[list[MarketScanResult], dict[str, tuple[PortfolioState, list[DecisionRecord]]]]:
+    def _tick_orders(m: str, res: MarketScanResult, state: PortfolioState) -> tuple[PortfolioState, list[SmartOrder], list[DecisionRecord]]:
+        orders = load_orders(state_dir / f"orders_{m.lower()}.json")
+        watch_codes = [p.code for p in state.positions] + [o.code for o in orders if o.status == "ACTIVE"]
+        if watch_codes:
+            live = fetch_live_prices(m, watch_codes)
+            if live:
+                state, orders, _ = process_intraday_orders(m, state_dir, live)
+        recent = load_recent_decisions(state_dir / f"decisions_{m.lower()}.jsonl", limit=15)
+        (report_dir / f"journal_{m.lower()}.md").write_text(render_journal_markdown(state, recent), encoding="utf-8")
+        return state, orders, recent
+
+    def get_results(mkt: str, force: bool = False) -> tuple[list[MarketScanResult], dict[str, tuple[PortfolioState, list[DecisionRecord], list[SmartOrder]]]]:
         targets = ["CN", "US"] if mkt == "ALL" else [mkt]
         report_dir.mkdir(parents=True, exist_ok=True)
         out: list[MarketScanResult] = []
-        ledgers: dict[str, tuple[PortfolioState, list[DecisionRecord]]] = {}
+        ledgers: dict[str, tuple[PortfolioState, list[DecisionRecord], list[SmartOrder]]] = {}
         with lock:
             for m in targets:
                 if force or m not in cache:
@@ -809,20 +830,34 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
                     cache[m] = res
                     (report_dir / f"latest_{m.lower()}.md").write_text(render_markdown(res), encoding="utf-8")
                     state, _ = run_decision_cycle(res, state_dir=state_dir)
-                    recent = load_recent_decisions(state_dir / f"decisions_{m.lower()}.jsonl", limit=15)
-                    (report_dir / f"journal_{m.lower()}.md").write_text(render_journal_markdown(state, recent), encoding="utf-8")
+                    sync_smart_orders(res, state, state_dir=state_dir)
                 else:
                     res = cache[m]
                     state, _ = run_decision_cycle(res, state_dir=state_dir)
-                    recent = load_recent_decisions(state_dir / f"decisions_{m.lower()}.jsonl", limit=15)
-                if state.positions:
-                    live = fetch_live_prices(m, [p.code for p in state.positions])
-                    if sync_positions_live_prices(state, live):
-                        save_portfolio(state_dir / f"portfolio_{m.lower()}.json", state)
-                        (report_dir / f"journal_{m.lower()}.md").write_text(render_journal_markdown(state, recent), encoding="utf-8")
+                state, orders, recent = _tick_orders(m, res, state)
                 out.append(res)
-                ledgers[m] = (state, recent)
+                ledgers[m] = (state, recent, orders)
         return out, ledgers
+
+    def _intraday_daemon() -> None:
+        while True:
+            time.sleep(60)
+            now_cst = datetime.now(timezone(timedelta(hours=8)))
+            if now_cst.weekday() >= 5:
+                continue
+            hhmm = now_cst.hour * 100 + now_cst.minute
+            # Run during CN (09:30-15:05) or US (21:30-05:05 CST) trading windows
+            in_cn = 930 <= hhmm <= 1505
+            in_us = hhmm >= 2130 or hhmm <= 505
+            targets = (["CN"] if in_cn else []) + (["US"] if in_us else [])
+            if not targets:
+                continue
+            with lock:
+                for m in targets:
+                    if m in cache:
+                        res = cache[m]
+                        state, _ = run_decision_cycle(res, state_dir=state_dir)
+                        _tick_orders(m, res, state)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -838,7 +873,7 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
                     self._send(400, "application/json; charset=utf-8", json.dumps({"error": "missing market or code"}))
                     return
                 results, ledgers = get_results(mkt, force=False)
-                state, recent = ledgers[mkt]
+                state, recent, _ = ledgers[mkt]
                 payload = build_stock_detail_payload(results[0], code, state=state, decisions=recent, fetch_30m=True)
                 self._send(200, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False))
                 return
@@ -861,6 +896,7 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
             return
 
     get_results("ALL", force=False)
+    threading.Thread(target=_intraday_daemon, daemon=True).start()
     print(f"Serving ETF Pullback Dashboard on http://0.0.0.0:{port}")
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
@@ -893,6 +929,7 @@ def main() -> None:
 
         if not args.no_decide:
             state, new_recs = run_decision_cycle(res, state_dir=args.state_dir)
+            sync_smart_orders(res, state, state_dir=args.state_dir)
             recent = load_recent_decisions(args.state_dir / f"decisions_{m.lower()}.jsonl", limit=20)
             journal_md = render_journal_markdown(state, recent)
             journal_file = args.out_dir / f"journal_{m.lower()}.md"

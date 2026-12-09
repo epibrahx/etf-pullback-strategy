@@ -291,13 +291,20 @@ def test_joinquant_script_compiles_and_runs_with_mock_api():
     mod.tail_trade(ctx)
 
 
-def test_smart_orders_generation():
+def test_smart_orders_generation(tmp_path):
     from etf_pullback.cli import MarketScanResult
-    from etf_pullback.decision import PortfolioState, Position, build_smart_orders
+    from etf_pullback.decision import (
+        PortfolioState,
+        Position,
+        process_intraday_orders,
+        save_portfolio,
+        sync_smart_orders,
+    )
 
     sec = SectorEval("512800", "银行ETF", 0.90, 0.89, 0.876, 0.012, 0.078, 0.045, True, 1.0, True)
     df_watch = _make_uptrend_df(80, start=10.0, step=0.05)
     sig_watch = evaluate_stock_in_sector("600919", "江苏银行", df_watch, sec, capital=500_000, lot_size=100)
+    assert sig_watch is not None
 
     held_df = _make_uptrend_df(30, start=25.0, step=0.1)
     held_pos = Position(
@@ -306,15 +313,28 @@ def test_smart_orders_generation():
         initial_stop=26.53, current_stop=26.53, breakeven_price=30.51, last_price=28.91,
     )
     state = PortfolioState(market="CN", currency="¥", initial_capital=500_000.0, cash=428_700.0, lot_size=100, positions=[held_pos])
+    save_portfolio(tmp_path / "portfolio_cn.json", state)
     scan = MarketScanResult(
         market="CN", as_of_date="2026-12-09", capital=500_000.0, currency="¥",
         regime_bullish=True, benchmarks=[], all_sectors=[sec], top_sectors=[sec],
-        buy_signals=[], watch_signals=[sig_watch] if sig_watch else [],
-        quotes={"601225": held_df},
+        buy_signals=[], watch_signals=[sig_watch], quotes={"601225": held_df},
     )
-    orders = build_smart_orders(scan, state)
+    orders = sync_smart_orders(scan, state, state_dir=tmp_path)
     cats = {o.category for o in orders}
-    assert "STOP_LOSS" in cats
-    assert "TAKE_PROFIT" in cats
-    if sig_watch:
-        assert "BUY_TRIGGER" in cats
+    assert {"STOP_LOSS", "MOVE_BE", "CLIMAX_HALF", "BUY_TRIGGER"} <= cats
+
+    buy_order = next(o for o in orders if o.category == "BUY_TRIGGER")
+    # Intraday tick: 600919 crosses buy trigger & 601225 hits 1R breakeven
+    st2, orders2, recs2 = process_intraday_orders(
+        "CN", tmp_path, {"600919": buy_order.trigger_price + 0.05, "601225": 30.60}, now_str="2026-12-09 10:30"
+    )
+    acts = {r.action for r in recs2}
+    assert "AUTO_BUY" in acts
+    assert "AUTO_MOVE_BE" in acts
+    assert any(p.code == "600919" for p in st2.positions)
+    assert any(o.order_id == "SL-600919" and o.status == "ACTIVE" for o in orders2)
+
+    # Intraday tick: 601225 drops to breakeven stop (28.52) -> AUTO_STOP
+    st3, _, recs3 = process_intraday_orders("CN", tmp_path, {"601225": 28.50}, now_str="2026-12-09 14:15")
+    assert any(r.action == "AUTO_STOP" and r.code == "601225" for r in recs3)
+    assert all(p.code != "601225" for p in st3.positions)
