@@ -348,13 +348,13 @@ def _render_smart_orders_block(market: str, orders: list[SmartOrder]) -> str:
               <td class="small muted">{html.escape(o.note)}</td>
             </tr>"""
         )
-    return f"""<div class="band">
-      <div class="block-title"><span>3. 自动托管智能策略单（盘中触价自动成交）</span><span class="mono dim small">{active_cnt} ACTIVE · {len(orders)} TOTAL</span></div>
-      <table>
+    return f"""<details class="band" data-key="{market}-orders" open>
+      <summary class="block-title"><span>3. 自动托管智能策略单（盘中触价自动成交）</span><span class="mono dim small">{active_cnt} ACTIVE · {len(orders)} TOTAL</span></summary>
+      <div class="band-body"><table>
         <thead><tr><th>类型</th><th>标的</th><th>触发条件</th><th class="num">股数</th><th>状态</th><th>执行逻辑</th></tr></thead>
         <tbody>{"".join(rows)}</tbody>
-      </table>
-    </div>"""
+      </table></div>
+    </details>"""
 
 
 def _render_ledger_block(market: str, state: PortfolioState | None, recent: list[DecisionRecord]) -> str:
@@ -417,16 +417,16 @@ def _render_ledger_block(market: str, state: PortfolioState | None, recent: list
           <tbody>{"".join(lrows)}</tbody>
         </table>"""
 
-    return f"""<div class="ledger-wrap">
-      <div class="block-title">
+    return f"""<details class="band ledger-wrap" data-key="{market}-ledger" open>
+      <summary class="block-title">
         <span>4. 自动决策账本与操作流水</span>
         <span class="mono small">EQUITY <span class="{eq_cls}">{cur}{state.total_equity:,.0f} ({total_ret:+.1%})</span> · CASH {cur}{state.cash:,.0f} · REALIZED <span class="{re_cls}">{cur}{state.realized_pnl:+,.0f}</span> · UNREALIZED <span class="{un_cls}">{cur}{unrealized:+,.0f} ({unrealized_pct:+.1%})</span></span>
-      </div>
-      <div class="ledger-grid">
+      </summary>
+      <div class="band-body ledger-grid">
         <div>{pos_html}</div>
         <div>{log_html}</div>
       </div>
-    </div>"""
+    </details>"""
 
 
 def _render_market_section(
@@ -552,8 +552,9 @@ def _render_market_section(
         <span class="mono dim small">CAPITAL {cur}{res.capital:,.0f} · RISK 1.5% ({cur}{res.capital * 0.015:,.0f}) · MAX 50%</span>
       </div>
       <div class="ticker-strip">{"".join(bench_items)}</div>
-      <div class="band">
-        <div class="block-title"><span>1. 主战场行业 ETF（Stage 2 · 宽度 ≥60%）</span><span class="mono dim small">TOP {len(res.top_sectors)} SECTORS</span></div>
+      <details class="band" data-key="{res.market}-sectors" open>
+        <summary class="block-title"><span>1. 主战场行业 ETF（Stage 2 · 宽度 ≥60%）</span><span class="mono dim small">TOP {len(res.top_sectors)} SECTORS</span></summary>
+        <div class="band-body">
         <div class="sector-grid">{"".join(top_cards)}</div>
         <details class="all-sectors">
           <summary class="mono small dim">展开其余 {len(other_rows)} 个行业 ETF 动量排序</summary>
@@ -562,12 +563,15 @@ def _render_market_section(
             <tbody>{"".join(other_rows)}</tbody>
           </table>
         </details>
-      </div>
-      <div class="band">
-        <div class="block-title"><span>2. 交易执行区（点击任意标的查看 K 线与买卖点）</span><span class="mono dim small">{len(res.buy_signals)} BUY · {len(res.watch_signals)} WATCHING</span></div>
+        </div>
+      </details>
+      <details class="band" data-key="{res.market}-exec" open>
+        <summary class="block-title"><span>2. 交易执行区（点击任意标的查看 K 线与买卖点）</span><span class="mono dim small">{len(res.buy_signals)} BUY · {len(res.watch_signals)} WATCHING</span></summary>
+        <div class="band-body">
         {buy_html}
         <div class="watch-wrap">{watch_html}</div>
-      </div>
+        </div>
+      </details>
       {_render_smart_orders_block(res.market, orders or [])}
       {_render_ledger_block(res.market, state, recent_decisions or [])}
     </section>"""
@@ -629,7 +633,7 @@ def render_dashboard_html(
   .sector-top, .sector-bot {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
   .all-sectors {{ margin-top:8px; }}
   .all-sectors summary {{ cursor:pointer; padding:4px 0; user-select:none; }}
-  .watch-wrap {{ margin-top:12px; overflow-x:auto; }}
+  .watch-wrap {{ margin-top:12px; }}
   .block-title {{ display:flex; justify-content:space-between; align-items:baseline; padding-bottom:8px; border-bottom:1px solid var(--line-hi); margin-bottom:8px; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.03em; }}
   table {{ width:100%; border-collapse:collapse; }}
   th {{ text-align:left; font-size:11px; font-weight:500; color:var(--dim); padding:6px 8px; border-bottom:1px solid var(--line); }}
@@ -660,6 +664,38 @@ def render_dashboard_html(
   .chart-box {{ border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:8px 0; }}
   .chk-grid {{ display:grid; grid-template-columns:1fr 1fr; gap:6px 14px; }}
   .chk-item {{ display:flex; justify-content:space-between; font-size:12px; padding:4px 0; border-bottom:1px solid var(--line); }}
+  .inspector {{ height:100dvh; }}
+  details.band > summary {{ cursor:pointer; list-style:none; user-select:none; }}
+  details.band > summary::-webkit-details-marker {{ display:none; }}
+  details.band > summary > span:first-child::before {{ content:'▸'; display:inline-block; width:14px; color:var(--dim); }}
+  details.band[open] > summary > span:first-child::before {{ content:'▾'; }}
+  .band-body {{ max-height:62vh; overflow:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }}
+  .band-body.lock-x {{ overflow-y:hidden; }} .band-body.lock-y {{ overflow-x:hidden; }}
+  .band-body thead th {{ position:sticky; top:0; background:var(--bg); z-index:1; }}
+  .ledger-wrap {{ margin-top:0; padding-top:0; border-top:none; }}
+  @media (max-width:640px) {{
+    body {{ font-size:14px; -webkit-text-size-adjust:100%; }}
+    .wrap {{ padding:12px 12px calc(32px + env(safe-area-inset-bottom)); }}
+    .hdr {{ gap:8px; margin-bottom:16px; }}
+    .hdr-title .small {{ display:none; }}
+    .hdr-actions {{ width:100%; justify-content:space-between; gap:8px; }}
+    .nav a, .rescan, .insp-close, .tf-btn {{ padding:9px 14px; }}
+    .ticker-strip {{ grid-template-columns:1fr; }}
+    .ticker-item {{ border-right:none; border-bottom:1px solid var(--line); }}
+    .ticker-item:last-child {{ border-bottom:none; }}
+    .sector-grid {{ grid-template-columns:1fr; }}
+    .sector-cell {{ border-right:none; border-bottom:1px solid var(--line); }}
+    .sector-cell:last-child {{ border-bottom:none; }}
+    .signal-row {{ grid-template-columns:1fr 1fr; }}
+    .band-body {{ max-height:70dvh; }}
+    .band-body table {{ white-space:nowrap; }}
+    .block-title {{ flex-wrap:wrap; gap:4px; }}
+    td, th {{ padding:10px 8px; }}
+    .inspector {{ width:100vw; border-left:none; }}
+    .insp-hdr {{ padding:12px 14px; padding-top:calc(12px + env(safe-area-inset-top)); }}
+    .insp-body {{ padding:14px 14px calc(32px + env(safe-area-inset-bottom)); }}
+    .chk-grid {{ grid-template-columns:1fr; }}
+  }}
 </style></head><body>
 <div class="wrap">
   <header class="hdr">
@@ -692,6 +728,32 @@ def render_dashboard_html(
   const closeInsp = () => {{ insp.classList.remove('open'); insp.setAttribute('aria-hidden', 'true'); }};
   document.getElementById('insp-close').onclick = closeInsp;
   document.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeInsp(); }});
+  // axis lock: each gesture scrolls a block horizontally OR vertically, never diagonally
+  document.querySelectorAll('.band-body').forEach(el => {{
+    let x0 = 0, y0 = 0, axis = null;
+    el.addEventListener('touchstart', e => {{
+      el.classList.remove('lock-x', 'lock-y');  // released here, not on touchend, so momentum stays on one axis
+      axis = null; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+    }}, {{ passive: true }});
+    el.addEventListener('touchmove', e => {{
+      if (axis) return;
+      const dx = Math.abs(e.touches[0].clientX - x0), dy = Math.abs(e.touches[0].clientY - y0);
+      if (dx + dy < 6) return;
+      axis = dx > dy ? 'x' : 'y';
+      el.classList.add('lock-' + axis);
+    }}, {{ passive: true }});
+    el.addEventListener('wheel', e => {{
+      if (!e.deltaX || !e.deltaY) return;
+      e.preventDefault();
+      Math.abs(e.deltaX) > Math.abs(e.deltaY) ? el.scrollBy(e.deltaX, 0) : el.scrollBy(0, e.deltaY);
+    }}, {{ passive: false }});
+  }});
+  // remember each block's collapsed state across reloads/rescans
+  document.querySelectorAll('details.band[data-key]').forEach(d => {{
+    const k = 'band:' + d.dataset.key;
+    if (localStorage.getItem(k) === '0') d.open = false;
+    d.addEventListener('toggle', () => localStorage.setItem(k, d.open ? '1' : '0'));
+  }});
 
   function renderChart(bars, levels, markers) {{
     if (!bars || !bars.length) return '<div class="empty-note">暂无 K 线数据</div>';
