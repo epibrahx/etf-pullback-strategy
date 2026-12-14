@@ -2,10 +2,10 @@
   "market": "US",
   "currency": "$",
   "initial_capital": 100000.0,
-  "cash": 71.89,
+  "cash": 39000.51,
   "lot_size": 1,
-  "last_run_date": "2026-12-08",
-  "realized_pnl": 0.0,
+  "last_run_date": "2026-12-11",
+  "realized_pnl": -764.83,
   "positions": [
     {
       "code": "RTX",
@@ -20,24 +20,8 @@
       "breakeven_price": 211.52,
       "breakeven_moved": false,
       "half_taken": false,
-      "last_price": 203.58999633789062,
-      "highest_close": 203.58999633789062
-    },
-    {
-      "code": "KO",
-      "name": "Coca-Cola",
-      "etf_code": "XLP",
-      "etf_name": "Consumer Staples",
-      "entry_date": "2026-12-09",
-      "entry_price": 97.05000305175781,
-      "shares": 409,
-      "initial_stop": 93.39,
-      "current_stop": 93.39,
-      "breakeven_price": 100.71,
-      "breakeven_moved": false,
-      "half_taken": false,
-      "last_price": 97.05000305175781,
-      "highest_close": 97.05000305175781
+      "last_price": 206.0399932861328,
+      "highest_close": 206.0399932861328
     },
     {
       "code": "GE",
@@ -52,8 +36,8 @@
       "breakeven_price": 349.88,
       "breakeven_moved": false,
       "half_taken": false,
-      "last_price": 334.7099914550781,
-      "highest_close": 334.7099914550781
+      "last_price": 346.19000244140625,
+      "highest_close": 346.19000244140625
     }
   ]
 }
