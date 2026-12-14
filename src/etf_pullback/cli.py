@@ -340,6 +340,7 @@ def _render_smart_orders_block(market: str, orders: list[SmartOrder]) -> str:
         inv_txt = f" (破 {o.invalidate_price:.2f} 撤)" if o.invalidate_price else ""
         rows.append(
             f"""<tr class="clickable-row" data-market="{market}" data-code="{html.escape(o.code)}">
+              <td class="mono dim small">{html.escape(o.updated_at)}</td>
               <td class="mono {cls}">{label}</td>
               <td><span class="strong">{html.escape(o.name)}</span> <span class="mono dim">{html.escape(o.code)}</span></td>
               <td class="mono small">{o.trigger_op} {o.trigger_price:.2f}{inv_txt}</td>
@@ -351,7 +352,7 @@ def _render_smart_orders_block(market: str, orders: list[SmartOrder]) -> str:
     return f"""<details class="band" data-key="{market}-orders" open>
       <summary class="block-title"><span>3. 自动托管智能策略单（盘中触价自动成交）</span><span class="mono dim small">{active_cnt} ACTIVE · {len(orders)} TOTAL</span></summary>
       <div class="band-body"><table>
-        <thead><tr><th>类型</th><th>标的</th><th>触发条件</th><th class="num">股数</th><th>状态</th><th>执行逻辑</th></tr></thead>
+        <thead><tr><th>日期</th><th>类型</th><th>标的</th><th>触发条件</th><th class="num">股数</th><th>状态</th><th>执行逻辑</th></tr></thead>
         <tbody>{"".join(rows)}</tbody>
       </table></div>
     </details>"""
@@ -670,7 +671,6 @@ def render_dashboard_html(
   details.band > summary > span:first-child::before {{ content:'▸'; display:inline-block; width:14px; color:var(--dim); }}
   details.band[open] > summary > span:first-child::before {{ content:'▾'; }}
   .band-body {{ max-height:62vh; overflow:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }}
-  .band-body.lock-x {{ overflow-y:hidden; }} .band-body.lock-y {{ overflow-x:hidden; }}
   .band-body thead th {{ position:sticky; top:0; background:var(--bg); z-index:1; }}
   .ledger-wrap {{ margin-top:0; padding-top:0; border-top:none; }}
   @media (max-width:640px) {{
@@ -730,18 +730,23 @@ def render_dashboard_html(
   document.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeInsp(); }});
   // axis lock: each gesture scrolls a block horizontally OR vertically, never diagonally
   document.querySelectorAll('.band-body').forEach(el => {{
-    let x0 = 0, y0 = 0, axis = null;
+    let x0 = 0, y0 = 0, axis = null, lockX = 0, lockY = 0;
     el.addEventListener('touchstart', e => {{
-      el.classList.remove('lock-x', 'lock-y');  // released here, not on touchend, so momentum stays on one axis
+      if (e.touches.length !== 1) return;
       axis = null; x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+      lockX = el.scrollLeft; lockY = el.scrollTop;
     }}, {{ passive: true }});
     el.addEventListener('touchmove', e => {{
-      if (axis) return;
-      const dx = Math.abs(e.touches[0].clientX - x0), dy = Math.abs(e.touches[0].clientY - y0);
-      if (dx + dy < 6) return;
-      axis = dx > dy ? 'x' : 'y';
-      el.classList.add('lock-' + axis);
-    }}, {{ passive: true }});
+      if (e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - x0, dy = e.touches[0].clientY - y0;
+      if (!axis) {{
+        if (Math.abs(dx) + Math.abs(dy) < 6) return;
+        axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      }}
+      e.preventDefault();
+      if (axis === 'x') el.scrollLeft = lockX - dx;
+      else el.scrollTop = lockY - dy;
+    }}, {{ passive: false }});
     el.addEventListener('wheel', e => {{
       if (!e.deltaX || !e.deltaY) return;
       e.preventDefault();
