@@ -4,26 +4,42 @@
 1. 登录聚宽 (https://www.joinquant.com) -> 策略研究 -> 新建策略。
 2. 将本文件全部内容复制粘贴进策略编辑器。
 3. 回测参数设置:
-   - 回测频率: **分钟 (Minute)** (必须在 14:50 撮合)
-   - 建议区间: 2023-01-01 至 2026-12-01
+   - 回测频率: **分钟 (Minute)** (盘中 30m/60m 高潮止盈 + 14:50 尾盘撮合)
+   - 建议区间: 近两年 (如 2024-12-01 至 2026-12-15)
    - 初始资金: 500000
-4. 通过修改顶部 `MODE` 在三组策略间做 A/B 对照:
-   - "baseline"         : 当前线上版 (日线 MA20*1.025 触碰)
-   - "range_filter"     : 通用箱体分位过滤 (新增 40 日价格区间 RangePos <= 0.60)
-   - "m30_volume_price" : 去均线化纯量价 (日线仅筛 -3%~-12% 回调区 + 30m 缩量止跌放量反包)
+4. 通过修改顶部开关做 A/B 对照:
+   - `MODE`:
+     * "baseline"         : 当前线上版 (日线 MA20 缩量回踩 / 威科夫弹簧)
+     * "range_filter"     : 通用箱体分位过滤 (新增 40 日价格区间 RangePos <= 0.60)
+     * "m30_volume_price" : 去均线化纯量价 (日线 -3%~-12% 回调区 + 30m 缩量止跌放量反包)
+   - `EXIT_MODE`:
+     * "intraday_climax"  : 融合版 (日线连续K线与MA20正相关 + 30m/60m 冲出+2σ + 同槽巨量 + 滞涨上影/收阴 -> 清仓等回归)
+     * "baseline"         : 旧版 (1R保本 + 偏离MA20>=20%减半 + 破MA20清仓)
 """
 
 from jqdata import *  # noqa: F403
 import numpy as np
 
 # === 策略模式开关 ===
-MODE = "baseline"  # "baseline" | "range_filter" | "m30_volume_price"
-RISK_PER_TRADE = 0.015
-MAX_POS_PCT = 0.50
+MODE = "baseline"             # "baseline" | "range_filter" | "m30_volume_price"
+EXIT_MODE = "intraday_climax" # "intraday_climax" | "baseline"
+BE_MODE = "be_1.5r"           # "off" | "be_1.5r" (尾盘1.5R保本) | "half_1r" | "full_1r"
+ENABLE_AMBUSH = False         # False: 仅尾盘右侧确认买入 (聚宽实证最优) | True: 开启盘中埋伏单
+RISK_PER_TRADE = 0.01
+MAX_POS_PCT = 0.20
 MAX_POSITIONS = 99
 MAX_SECTOR_PCT = 1.00
 MAX_STOP_PCT = 0.07
 STOP_BUFFER = 0.015
+
+# === 多周期量价高潮清仓参数 (仅 EXIT_MODE == "intraday_climax" 生效) ===
+CLIMAX_CORR_DAYS = 10         # 日线收盘价与 MA20 相关性窗口
+CLIMAX_CORR_MIN = 0.65        # 连续K线与 MA20 显著正相关阈值
+CLIMAX_Z_MIN = 2.0            # 30m/60m 偏离均线标准差倍数 (+2σ 布林上轨外)
+CLIMAX_VR_MIN = 2.8           # 同时间槽位量比阈值 (对比前10日同时段均量)
+CLIMAX_UWICK_MIN = 0.30       # 滞涨过滤: 上影线占比 >= 30% 或收阴 (避开光头起爆阳线)
+CLIMAX_CHECK_TIMES = ("10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "14:55")
+CLIMAX_60M_TIMES = {"10:30", "11:30", "14:00", "14:55"}
 
 
 def jq_code(code):
@@ -76,12 +92,34 @@ def initialize(context):
     )
 
     g.mode = MODE
-    g.pos_meta = {}   # {jq_stock: {"etf": jq_etf, "entry": px, "stop": px, "be": px, "be_moved": bool, "half": bool}}
-    g.watchlist = []  # [(jq_stock, jq_etf, etf_ret20, etf_ret60)]
+    g.exit_mode = EXIT_MODE
+    g.be_mode = BE_MODE
+    g.enable_ambush = ENABLE_AMBUSH
+    g.pos_meta = {}          # {jq_stock: {"etf": jq_etf, "entry": px, "stop": px, "be": px, "be_moved": bool, "half": bool, "ma20": px, "src": str}}
+    g.pos_daily_pos_corr = {}  # {jq_stock: bool} 盘前预计算持仓股日线是否与 MA20 正相关
+    g.ambush_orders = {}     # {jq_stock: {"etf": jq_etf, "trigger": px, "invalidate": px, "stop": px, "stop_pct": float}}
+    g.trade_log = []         # [(dt_str, sec, entry_src, exit_reason, ret_pct, net_pnl)]
+    g.watchlist = []         # [(jq_stock, jq_etf, etf_ret20, etf_ret60)]
     g.regime_bullish = False
 
     run_daily(pre_market_scan, time="09:20")
+    if g.exit_mode == "intraday_climax":
+        for t in CLIMAX_CHECK_TIMES:
+            run_daily(intraday_climax_check, time=t)
     run_daily(tail_trade, time="14:50")
+
+
+def _order_style(sec, px, is_buy):
+    """为科创板 (688) 及全市场提供保护限价，避免聚宽报科创板市价单保护限价错误。"""
+    if not sec.startswith("688"):
+        return None
+    lim = round(px * (1.02 if is_buy else 0.98), 2)
+    try:
+        cd = get_current_data()[sec]
+        lim = min(lim, cd.high_limit) if is_buy else max(lim, cd.low_limit)
+    except Exception:
+        pass
+    return LimitOrderStyle(max(lim, 0.01))
 
 
 def _safe_history(sec, count):
@@ -104,8 +142,24 @@ def _has_excessive_upper_wicks(df):
 
 
 def pre_market_scan(context):
-    """09:20 盘前扫描行业 ETF Stage 2 + 60% 宽度，过滤出当日高 RS 观察池（避免 14:50 扫描全市场超时）。"""
+    """09:20 盘前扫描行业 ETF Stage 2 + 60% 宽度，预挂盘中埋伏智能单，并预计算持仓股日线相关性与 MA20。"""
     g.watchlist = []
+    g.ambush_orders = {}
+    g.pos_daily_pos_corr = {}
+    for sec in list(context.portfolio.positions.keys()):
+        hdf = _safe_history(sec, 70)
+        if hdf is None or len(hdf) < 30:
+            continue
+        c = hdf["close"]
+        ma20_s = c.rolling(20).mean()
+        if sec in g.pos_meta:
+            g.pos_meta[sec]["ma20"] = float(ma20_s.iloc[-1])
+        sub_c = c.iloc[-CLIMAX_CORR_DAYS:]
+        sub_m = ma20_s.iloc[-CLIMAX_CORR_DAYS:]
+        corr = float(sub_c.corr(sub_m)) if sub_m.notna().all() else 0.0
+        ma_rising = float(sub_m.iloc[-1]) > float(sub_m.iloc[0])
+        above_ma = int((sub_c.iloc[-3:] > sub_m.iloc[-3:]).sum()) >= 3
+        g.pos_daily_pos_corr[sec] = (corr >= CLIMAX_CORR_MIN) and ma_rising and above_ma
     bench_bull = False
     for code, _ in CN_BENCHMARKS:
         df = _safe_history(jq_code(code), 65)
@@ -169,8 +223,134 @@ def pre_market_scan(context):
             if is_leader:
                 seen.add(jh)
                 g.watchlist.append((jh, j_etf, e_r20, r20 - e_r20))
+                # 盘前为贴近支撑位的缩量领涨股预挂盘中埋伏单 (仅 ENABLE_AMBUSH=True 时开启)
+                if g.enable_ambush and jh not in context.portfolio.positions:
+                    ma20 = float(hdf["close"].iloc[-20:].mean())
+                    ma60 = float(hdf["close"].iloc[-60:].mean())
+                    prior_low = float(hdf["low"].iloc[-30:-3].min())
+                    vol_ma20 = float(hdf["volume"].iloc[-20:].mean())
+                    near_ma20 = abs(c_now - ma20) / ma20 <= 0.035
+                    near_low = abs(c_now - prior_low) / prior_low <= 0.035
+                    if c_now > ma60 and (near_ma20 or near_low) and float(hdf["volume"].iloc[-1]) <= vol_ma20:
+                        ref_sup = ma20 if near_ma20 else prior_low
+                        ref_low = min(float(hdf["low"].iloc[-3:].min()), ref_sup)
+                        trigger_px = round(ref_sup * 1.002, 2)
+                        stop_px = round(ref_low * (1.0 - STOP_BUFFER), 2)
+                        stop_pct = (trigger_px - stop_px) / trigger_px if trigger_px > 0 else 0.0
+                        if 0 < stop_pct <= MAX_STOP_PCT:
+                            g.ambush_orders[jh] = {
+                                "etf": j_etf,
+                                "trigger": trigger_px,
+                                "invalidate": stop_px,
+                                "stop": stop_px,
+                                "stop_pct": stop_pct,
+                                "ma20": ma20,
+                            }
 
     g.watchlist.sort(key=lambda x: x[3], reverse=True)
+
+
+def _execute_buy(context, sec, j_etf, entry_px, stop_px, stop_pct, ma20=0.0, src="PULLBACK"):
+    total_val = context.portfolio.total_value
+    sector_val = sum(
+        p.value for s_code, p in context.portfolio.positions.items()
+        if g.pos_meta.get(s_code, {}).get("etf") == j_etf
+    )
+    budget = min(context.portfolio.available_cash, max(0.0, total_val * MAX_SECTOR_PCT - sector_val))
+    raw_amt = (total_val * RISK_PER_TRADE) / stop_pct
+    target_amt = min(raw_amt, total_val * MAX_POS_PCT, budget)
+    shares = int(target_amt // (entry_px * 100)) * 100
+    min_shares = 200 if sec.startswith("688") else 100
+    if shares < min_shares:
+        return False
+    order(sec, shares, _order_style(sec, entry_px, is_buy=True))
+    g.pos_meta[sec] = {
+        "etf": j_etf,
+        "entry": entry_px,
+        "stop": stop_px,
+        "be": entry_px * (1.0 + stop_pct),
+        "be_moved": False,
+        "half": False,
+        "ma20": ma20,
+        "src": src,
+    }
+    return True
+
+
+def _record_exit(context, sec, meta, reason, exit_px, shares):
+    entry_px = meta.get("entry", exit_px)
+    ret_pct = (exit_px / entry_px - 1.0) - 0.001 if entry_px > 0 else 0.0
+    net_pnl = (exit_px - entry_px) * shares - (exit_px + entry_px) * shares * 0.0005
+    dt_str = context.current_dt.strftime("%Y-%m") if hasattr(context, "current_dt") else "unknown"
+    g.trade_log.append((dt_str, sec, meta.get("src", "UNK"), reason, ret_pct, net_pnl))
+
+
+def handle_data(context, data):
+    """盘中逐分钟执行预挂智能条件单 (硬止损 / 1R移保本 / 旧版高潮减半 / 埋伏触价买入)，纯内存 O(1) 对比。"""
+    # 1. 持仓保护智能单: STOP_LOSS / MOVE_BE / (baseline) CLIMAX_HALF
+    for sec, pos in list(context.portfolio.positions.items()):
+        if pos.total_amount <= 0:
+            g.pos_meta.pop(sec, None)
+            continue
+        meta = g.pos_meta.get(sec)
+        if not meta:
+            continue
+        bar = data[sec]
+        if bar is None or getattr(bar, "paused", False):
+            continue
+        px = float(bar.close)
+        if px <= 0:
+            continue
+
+        can_sell = pos.closeable_amount > 0
+        if can_sell and px <= meta["stop"]:
+            sell_qty = pos.closeable_amount
+            order_target(sec, 0, _order_style(sec, px, is_buy=False))
+            _record_exit(context, sec, meta, "BE_STOP" if meta["be_moved"] else "INIT_STOP", px, sell_qty)
+            g.pos_meta.pop(sec, None)
+            continue
+
+        if g.be_mode == "full_1r" and can_sell and px >= meta["be"]:
+            sell_qty = pos.closeable_amount
+            order_target(sec, 0, _order_style(sec, px, is_buy=False))
+            _record_exit(context, sec, meta, "TP_1R_FULL", px, sell_qty)
+            g.pos_meta.pop(sec, None)
+            continue
+
+        if g.be_mode == "half_1r" and can_sell and not meta["half"] and px >= meta["be"] and pos.closeable_amount >= 200:
+            sell_amt = int((pos.closeable_amount // 100) // 2) * 100
+            if sell_amt >= 100:
+                order(sec, -sell_amt, _order_style(sec, px, is_buy=False))
+                _record_exit(context, sec, meta, "TP_1R_HALF", px, sell_amt)
+                meta["half"] = True
+
+        if g.exit_mode == "baseline" and can_sell and not meta["half"] and meta.get("ma20", 0) > 0:
+            if px >= meta["ma20"] * 1.20 and pos.closeable_amount >= 200:
+                sell_amt = int((pos.closeable_amount // 100) // 2) * 100
+                if sell_amt >= 100:
+                    order(sec, -sell_amt, _order_style(sec, px, is_buy=False))
+                    _record_exit(context, sec, meta, "CLIMAX_HALF", px, sell_amt)
+                    meta["half"] = True
+
+    # 2. 盘中埋伏买入智能单 (BUY_TRIGGER)
+    if not g.regime_bullish or not g.ambush_orders:
+        return
+    for sec, o in list(g.ambush_orders.items()):
+        if sec in context.portfolio.positions or len(context.portfolio.positions) >= MAX_POSITIONS:
+            g.ambush_orders.pop(sec, None)
+            continue
+        bar = data[sec]
+        if bar is None or getattr(bar, "paused", False):
+            continue
+        px = float(bar.close)
+        if px <= 0:
+            continue
+        if px <= o["invalidate"]:
+            g.ambush_orders.pop(sec, None)  # 跌破止损位自动撤单
+            continue
+        if px >= o["trigger"]:
+            _execute_buy(context, sec, o["etf"], px, o["stop"], o["stop_pct"], ma20=o["ma20"], src="AMBUSH")
+            g.ambush_orders.pop(sec, None)
 
 
 def _check_entry_signal(sec, mode):
@@ -206,7 +386,7 @@ def _check_entry_signal(sec, mode):
         c30_now, o30_now = float(c30.iloc[-1]), float(o30.iloc[-1])
         if v_base > 0 and (v_pull / v_base <= 0.65) and (v_now / v_base >= 1.5) and c30_now > o30_now and c30_now > prior_h:
             local_low = float(l30.iloc[-6:].min())
-            return (c_now, local_low)
+            return (c_now, local_low, "M30_VP")
         return None
 
     if mode == "range_filter" and range_pos > 0.60:
@@ -222,15 +402,93 @@ def _check_entry_signal(sec, mode):
     prior_box_low = float(l.iloc[-30:-3].min())
     recent_2d_low = float(l.iloc[-2:].min())
     if c_now >= ma60 * 0.96 and (prior_box_low * 0.965 <= recent_2d_low <= prior_box_low * 1.008) and c_now > prior_box_low and is_bull:
-        return (c_now, recent_2d_low)
+        return (c_now, recent_2d_low, "SPRING")
 
     # Pullback to MA20
     recent_3d_low = float(l.iloc[-3:].min())
     had_impulse = float(h.iloc[-20:].max()) >= ma20 * 1.04
     touched_ma20 = (ma20 * 0.965 <= recent_3d_low <= ma20 * 1.025) and (c_now <= ma20 * 1.055)
     if c_now > ma60 and had_impulse and touched_ma20 and vol_shrink <= 0.55 and right_confirm:
-        return (c_now, recent_3d_low)
+        return (c_now, recent_3d_low, "PULLBACK")
     return None
+
+
+def _check_climax_on_bars(df, bars_per_day):
+    """检查最新一根 30m/60m K线是否满足: 偏离均线 >= +2σ + 同槽位巨量 + 滞涨(上影>=30%或收阴)。"""
+    need = max(25, bars_per_day * 5)
+    if df is None or len(df) < need:
+        return None
+    c = df["close"].astype(float)
+    o = df["open"].astype(float)
+    h = df["high"].astype(float)
+    l = df["low"].astype(float)
+    v = df["volume"].astype(float)
+
+    ma20 = float(c.iloc[-20:].mean())
+    std20 = float(c.iloc[-20:].std(ddof=1))
+    if std20 <= 1e-8:
+        return None
+    c_now, o_now, h_now, l_now, v_now = float(c.iloc[-1]), float(o.iloc[-1]), float(h.iloc[-1]), float(l.iloc[-1]), float(v.iloc[-1])
+    z = (c_now - ma20) / std20
+    if z < CLIMAX_Z_MIN:
+        return None
+
+    # 同时间槽位均量: 每隔 bars_per_day 向前取过去最多 10 个交易日同一时段成交量
+    slot_vols = [float(v.iloc[-1 - k * bars_per_day]) for k in range(1, 11) if len(v) > 1 + k * bars_per_day]
+    if len(slot_vols) < 3:
+        return None
+    slot_vma = float(np.mean(slot_vols))
+    if slot_vma <= 0:
+        return None
+    vr = v_now / slot_vma
+    if vr < CLIMAX_VR_MIN:
+        return None
+
+    rng = max(h_now - l_now, 1e-6)
+    uwick = (h_now - max(o_now, c_now)) / rng
+    is_stall = (uwick >= CLIMAX_UWICK_MIN) or (c_now < o_now)
+    if not is_stall:
+        return None
+    return (c_now, z, vr, uwick)
+
+
+def intraday_climax_check(context):
+    """盘中 30m/60m 整点检测: 日线正相关持仓若出现巨量偏离+滞涨，立即清仓等待回归均线。"""
+    if getattr(g, "exit_mode", "baseline") != "intraday_climax":
+        return
+    cur_hm = context.current_dt.strftime("%H:%M") if hasattr(context, "current_dt") else ""
+    check_60m = cur_hm in CLIMAX_60M_TIMES
+
+    for sec, pos in list(context.portfolio.positions.items()):
+        if pos.closeable_amount <= 0:
+            continue
+        meta = g.pos_meta.get(sec)
+        if not meta or not g.pos_daily_pos_corr.get(sec, False):
+            continue
+
+        # 仅在浮盈状态下触发高潮止盈 (亏损单交给硬止损)
+        df30 = get_bars(sec, count=88, unit="30m", fields=["open", "high", "low", "close", "volume"], include_now=True, df=True)
+        if df30 is None or len(df30) < 40:
+            continue
+        if float(df30["close"].iloc[-1]) <= meta["entry"]:
+            continue
+
+        hit = _check_climax_on_bars(df30, bars_per_day=8)
+        hit_tf = "30m"
+        if hit is None and check_60m:
+            df60 = get_bars(sec, count=48, unit="60m", fields=["open", "high", "low", "close", "volume"], include_now=True, df=True)
+            hit = _check_climax_on_bars(df60, bars_per_day=4)
+            hit_tf = "60m"
+
+        if hit is not None:
+            px, z, vr, uwick = hit
+            sell_qty = pos.closeable_amount
+            order_target(sec, 0, _order_style(sec, px, is_buy=False))
+            _record_exit(context, sec, meta, f"CLIMAX_{hit_tf.upper()}", px, sell_qty)
+            g.pos_meta.pop(sec, None)
+            getattr(log, "info", lambda *a: None)(
+                f"[CLIMAX_EXIT {hit_tf}] {sec} @ {px:.2f} (cost={meta['entry']:.2f}, Z={z:.2f}σ, VR={vr:.2f}x, uwick={uwick:.0%})"
+            )
 
 
 def tail_trade(context):
@@ -256,20 +514,28 @@ def tail_trade(context):
             etf_broken = float(etf_df["close"].iloc[-1]) < float(etf_df["close"].iloc[-60:].mean())
 
         can_sell = pos.closeable_amount > 0
-        if can_sell and (c_now <= meta["stop"] or etf_broken or c_now < ma20 * 0.99):
-            order_target(sec, 0)
+        ma20_break = c_now < ma20 * 0.99
+        if can_sell and (c_now <= meta["stop"] or etf_broken or ma20_break):
+            reason = ("BE_STOP" if meta["be_moved"] else "INIT_STOP") if c_now <= meta["stop"] else ("ETF_EXIT" if etf_broken else "MA20_EXIT")
+            sell_qty = pos.closeable_amount
+            order_target(sec, 0, _order_style(sec, c_now, is_buy=False))
+            _record_exit(context, sec, meta, reason, c_now, sell_qty)
             g.pos_meta.pop(sec, None)
             continue
 
-        if can_sell and not meta["half"] and c_now >= ma20 * 1.20 and pos.closeable_amount >= 200:
+        if g.exit_mode == "baseline" and can_sell and not meta["half"] and c_now >= ma20 * 1.20 and pos.closeable_amount >= 200:
             sell_amt = int((pos.closeable_amount // 100) // 2) * 100
             if sell_amt >= 100:
-                order(sec, -sell_amt)
+                order(sec, -sell_amt, _order_style(sec, c_now, is_buy=False))
+                _record_exit(context, sec, meta, "CLIMAX_HALF", c_now, sell_amt)
                 meta["half"] = True
 
-        if not meta["be_moved"] and c_now >= meta["be"]:
-            meta["stop"] = max(meta["stop"], meta["entry"])
-            meta["be_moved"] = True
+        # 仅当 BE_MODE == "be_1.5r" 时在尾盘确认达 1.5R 后移保本，默认 "off" 不设 1R 保本
+        if g.be_mode == "be_1.5r" and not meta["be_moved"]:
+            be_15 = meta["entry"] + 1.5 * (meta["be"] - meta["entry"])
+            if c_now >= be_15:
+                meta["stop"] = max(meta["stop"], meta["entry"])
+                meta["be_moved"] = True
 
     if not g.regime_bullish:
         return
@@ -281,30 +547,37 @@ def tail_trade(context):
         sig = _check_entry_signal(sec, g.mode)
         if sig is None:
             continue
-        entry_px, local_low = sig
+        entry_px, local_low, entry_src = sig
         stop_px = local_low * (1.0 - STOP_BUFFER)
         stop_pct = (entry_px - stop_px) / entry_px if entry_px > 0 else 0.0
         if stop_pct <= 0 or stop_pct > MAX_STOP_PCT:
             continue
+        _execute_buy(context, sec, j_etf, entry_px, stop_px, stop_pct, src=entry_src)
 
-        total_val = context.portfolio.total_value
-        sector_val = sum(
-            p.value for s_code, p in context.portfolio.positions.items()
-            if g.pos_meta.get(s_code, {}).get("etf") == j_etf
-        )
-        budget = min(context.portfolio.available_cash, max(0.0, total_val * MAX_SECTOR_PCT - sector_val))
-        raw_amt = (total_val * RISK_PER_TRADE) / stop_pct
-        target_amt = min(raw_amt, total_val * MAX_POS_PCT, budget)
-        shares = int(target_amt // (entry_px * 100)) * 100
-        if shares < 100:
-            continue
 
-        order(sec, shares)
-        g.pos_meta[sec] = {
-            "etf": j_etf,
-            "entry": entry_px,
-            "stop": stop_px,
-            "be": entry_px * (1.0 + stop_pct),
-            "be_moved": False,
-            "half": False,
-        }
+def on_strategy_end(context):
+    """回测结束打印按入场来源、出场原因与月份拆解的归因汇总。"""
+    logs = getattr(g, "trade_log", [])
+    emit = getattr(log, "info", print)
+    emit(f"========== 归因汇总 (MODE={g.mode}, EXIT={g.exit_mode}, 总平仓={len(logs)}笔) ==========")
+    if not logs:
+        return
+
+    def _dump(title, key_idx, top_k=None):
+        emit(f"--- {title} ---")
+        groups = {}
+        for row in logs:
+            groups.setdefault(row[key_idx], []).append(row)
+        ordered = sorted(groups.items(), key=lambda kv: sum(x[5] for x in kv[1]))
+        if top_k:
+            ordered = ordered[:top_k]
+        for k, items in ordered:
+            n = len(items)
+            wins = sum(1 for x in items if x[5] > 0)
+            avg_r = np.mean([x[4] for x in items]) * 100
+            tot_pnl = sum(x[5] for x in items)
+            emit(f"  {k:<12} | {n:>3}笔 | 胜率 {wins/n:>5.1%} | 均收益 {avg_r:>+6.2f}% | 总盈亏 {tot_pnl:>+10,.0f}")
+
+    _dump("按入场来源", 2)
+    _dump("按出场原因", 3)
+    _dump("最差6个月份", 0, top_k=6)

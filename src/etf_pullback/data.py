@@ -177,6 +177,24 @@ def fetch_us_30m_batch(tickers: list[str], period: str = "1mo") -> dict[str, pd.
     return fetch_us_batch(tickers, period=period, interval="30m")
 
 
+def fetch_intraday_series(market: str, code: str, scale: int = 30, bars: int = 320) -> pd.DataFrame | None:
+    """Fetch multi-day intraday bars (30m/60m) for single-bar daily drill-down."""
+    if scale not in (30, 60) or not code:
+        return None
+    mkt = market.upper()
+    if mkt == "CN":
+        try:
+            return _fetch_cn_sina_kline(code, bars=bars, scale=scale)
+        except Exception:
+            return None
+    if mkt == "US":
+        try:
+            return fetch_us_batch([code], period="60d", interval=f"{scale}m").get(code)
+        except Exception:
+            return None
+    return None
+
+
 def fetch_live_prices(market: str, codes: list[str]) -> dict[str, float]:
     """Fast batch snapshot (~100ms for CN via Tencent qt.gtimg.cn) for real-time mark-to-market PnL."""
     unique = [c for c in dict.fromkeys(codes) if c]

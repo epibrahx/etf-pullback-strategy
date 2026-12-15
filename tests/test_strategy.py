@@ -276,6 +276,8 @@ def test_joinquant_script_compiles_and_runs_with_mock_api():
     fake_jq.get_bars = lambda *a, **kw: None
     fake_jq.order = lambda *a, **kw: None
     fake_jq.order_target = lambda *a, **kw: None
+    fake_jq.LimitOrderStyle = lambda p: ("limit", p)
+    fake_jq.get_current_data = lambda: {}
     sys.modules["jqdata"] = fake_jq
 
     spec = importlib.util.spec_from_file_location("joinquant_strategy", "scripts/joinquant_strategy.py")
@@ -288,7 +290,26 @@ def test_joinquant_script_compiles_and_runs_with_mock_api():
     ctx = SimpleNamespace(portfolio=SimpleNamespace(positions={}, total_value=500000.0, available_cash=500000.0))
     mod.initialize(ctx)
     mod.pre_market_scan(ctx)
+    mod.handle_data(ctx, {})
+    mod.intraday_climax_check(ctx)
     mod.tail_trade(ctx)
+    mod.on_strategy_end(ctx)
+
+    # Verify intraday climax detector triggers on +2σ + 3x slot volume + upper wick, and skips clean breakout bar
+    base_c = [100.0 + (i % 3) * 0.1 for i in range(47)]
+    df_climax = pd.DataFrame({
+        "open": base_c + [100.5],
+        "high": [x + 0.2 for x in base_c] + [103.5],
+        "low": [x - 0.2 for x in base_c] + [100.4],
+        "close": base_c + [101.8],
+        "volume": [1000.0] * 47 + [3500.0],
+    })
+    hit = mod._check_climax_on_bars(df_climax, bars_per_day=8)
+    assert hit is not None and hit[1] >= 2.0 and hit[2] >= 2.8 and hit[3] >= 0.30
+
+    df_clean_bo = df_climax.copy()
+    df_clean_bo.loc[47, "high"] = 101.85  # negligible upper wick -> clean breakout, hold
+    assert mod._check_climax_on_bars(df_clean_bo, bars_per_day=8) is None
 
 
 def test_smart_orders_generation(tmp_path):
@@ -344,3 +365,40 @@ def test_smart_orders_generation(tmp_path):
     st3, _, recs3 = process_intraday_orders("CN", tmp_path, {"601225": 28.50}, now_str="2026-12-09 14:15")
     assert any(r.action == "AUTO_STOP" and r.code == "601225" for r in recs3)
     assert all(p.code != "601225" for p in st3.positions)
+
+
+def test_kline_drill_filters_date_and_preserves_ma():
+    from etf_pullback.cli import build_kline_drill_payload
+
+    # 30 bars across 4 trading days so rolling MA20 is populated on the target day
+    dates_30m = [
+        f"2026-12-{8 + i // 8:02d} {10 + (i % 8) // 2:02d}:{'00' if i % 2 == 0 else '30'}"
+        for i in range(30)
+    ]
+    df_30m = pd.DataFrame({
+        "date": dates_30m,
+        "open": [10.0 + i * 0.1 for i in range(30)],
+        "high": [10.2 + i * 0.1 for i in range(30)],
+        "low": [9.9 + i * 0.1 for i in range(30)],
+        "close": [10.1 + i * 0.1 for i in range(30)],
+        "volume": [1000.0] * 30,
+    })
+    df_60m = df_30m.iloc[::2].reset_index(drop=True)
+    calls: list[int] = []
+
+    def fake_fetcher(market: str, code: str, scale: int = 30):
+        calls.append(scale)
+        return df_30m if scale == 30 else df_60m
+
+    cache: dict = {}
+    p1 = build_kline_drill_payload("CN", "601225", "2026-12-11", intraday_cache=cache, fetcher=fake_fetcher)
+    assert p1["date"] == "2026-12-11"
+    assert len(p1["m30"]) == 6
+    assert len(p1["m60"]) == 3
+    assert all(b["ma20"] is not None for b in p1["m30"])
+    assert calls == [30, 60]
+
+    # Second drill on another day hits cache without calling fetcher again
+    p2 = build_kline_drill_payload("CN", "601225", "2026-12-10", intraday_cache=cache, fetcher=fake_fetcher)
+    assert len(p2["m30"]) == 8
+    assert calls == [30, 60]

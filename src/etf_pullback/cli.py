@@ -10,7 +10,14 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from etf_pullback.data import fetch_cn_30m_batch, fetch_cn_batch, fetch_live_prices, fetch_us_30m_batch, fetch_us_batch
+from etf_pullback.data import (
+    fetch_cn_30m_batch,
+    fetch_cn_batch,
+    fetch_intraday_series,
+    fetch_live_prices,
+    fetch_us_30m_batch,
+    fetch_us_batch,
+)
 from etf_pullback.decision import (
     DecisionRecord,
     PortfolioState,
@@ -226,13 +233,16 @@ def render_markdown(res: MarketScanResult) -> str:
     return "\n".join(lines)
 
 
-def _df_to_bars(df: Any, limit: int = 90) -> list[dict[str, Any]]:
+def _df_to_bars(df: Any, limit: int = 90, date_prefix: str | None = None) -> list[dict[str, Any]]:
     if df is None or len(df) == 0:
         return []
     sub = df.copy()
     sub["ma20"] = sub["close"].rolling(20).mean()
     sub["ma60"] = sub["close"].rolling(60).mean()
-    sub = sub.iloc[-limit:]
+    if date_prefix:
+        sub = sub[sub["date"].astype(str).str.startswith(date_prefix)]
+    else:
+        sub = sub.iloc[-limit:]
     bars: list[dict[str, Any]] = []
     for _, r in sub.iterrows():
         bars.append({
@@ -246,6 +256,33 @@ def _df_to_bars(df: Any, limit: int = 90) -> list[dict[str, Any]]:
             "ma60": round(float(r["ma60"]), 4) if r["ma60"] == r["ma60"] else None,
         })
     return bars
+
+
+def build_kline_drill_payload(
+    market: str,
+    code: str,
+    date_str: str,
+    intraday_cache: dict[tuple[str, str, int], tuple[float, Any]] | None = None,
+    fetcher: Any = fetch_intraday_series,
+) -> dict[str, Any]:
+    """Return 30m and 60m bars for a single trading day with continuous rolling MAs."""
+    mkt = market.upper()
+    day = date_str[:10]
+    now = time.time()
+    out: dict[str, Any] = {"market": mkt, "code": code, "date": day, "m30": [], "m60": []}
+    for scale, key in ((30, "m30"), (60, "m60")):
+        ckey = (mkt, code, scale)
+        df = None
+        if intraday_cache is not None and ckey in intraday_cache:
+            ts, cached_df = intraday_cache[ckey]
+            if now - ts < 600:
+                df = cached_df
+        if df is None:
+            df = fetcher(mkt, code, scale=scale)
+            if intraday_cache is not None:
+                intraday_cache[ckey] = (now, df)
+        out[key] = _df_to_bars(df, date_prefix=day)
+    return out
 
 
 def build_stock_detail_payload(
@@ -663,6 +700,9 @@ def render_dashboard_html(
   .tf-btn {{ background:none; border:1px solid var(--line); color:var(--muted); padding:3px 10px; font-size:11px; cursor:pointer; border-radius:3px; }}
   .tf-btn.active {{ border-color:var(--text); color:var(--text); }}
   .chart-box {{ border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:8px 0; }}
+  .k-hit {{ cursor:pointer; }} .k-hit:hover {{ fill:rgba(255,255,255,.06); }}
+  .drill-box {{ margin-top:10px; padding-top:10px; border-top:1px solid var(--line-hi); }}
+  .drill-hdr {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; }}
   .chk-grid {{ display:grid; grid-template-columns:1fr 1fr; gap:6px 14px; }}
   .chk-item {{ display:flex; justify-content:space-between; font-size:12px; padding:4px 0; border-bottom:1px solid var(--line); }}
   .inspector {{ height:100dvh; }}
@@ -723,7 +763,7 @@ def render_dashboard_html(
   const titleEl = document.getElementById('insp-title');
   const subEl = document.getElementById('insp-sub');
   const bodyEl = document.getElementById('insp-body');
-  let curData = null, curTf = 'daily';
+  let curData = null, curTf = 'daily', drillDate = null, drillTf = 'm30', drillData = null, drillLoading = false;
 
   const closeInsp = () => {{ insp.classList.remove('open'); insp.setAttribute('aria-hidden', 'true'); }};
   document.getElementById('insp-close').onclick = closeInsp;
@@ -760,10 +800,11 @@ def render_dashboard_html(
     d.addEventListener('toggle', () => localStorage.setItem(k, d.open ? '1' : '0'));
   }});
 
-  function renderChart(bars, levels, markers) {{
+  function renderChart(bars, levels, markers, opts) {{
     if (!bars || !bars.length) return '<div class="empty-note">暂无 K 线数据</div>';
-    const W = 520, H = 220, pad = {{ l: 6, r: 54, t: 14, b: 20 }};
-    const prices = bars.flatMap(b => [b.high, b.low, b.ma20, b.ma60].filter(v => v != null));
+    const o = opts || {{}};
+    const W = 520, H = o.height || 220, pad = {{ l: 6, r: 54, t: 14, b: 20 }};
+    const prices = bars.flatMap(b => [b.high, b.low, b.ma20, o.hideMa60 ? null : b.ma60].filter(v => v != null));
     Object.values(levels || {{}}).filter(v => v != null).forEach(v => prices.push(v));
     const minP = Math.min(...prices) * 0.992, maxP = Math.max(...prices) * 1.008;
     const span = Math.max(maxP - minP, 1e-6);
@@ -784,15 +825,31 @@ def render_dashboard_html(
       const pts = bars.map((b, i) => b[key] != null ? `${{x(i).toFixed(1)}},${{y(b[key]).toFixed(1)}}` : null).filter(Boolean);
       return pts.length > 1 ? `<polyline fill="none" stroke="${{col}}" stroke-width="1.2" points="${{pts.join(' ')}}"/>` : '';
     }};
-    svg += poly('ma60', '#575e6b') + poly('ma20', '#eab308');
+    svg += (o.hideMa60 ? '' : poly('ma60', '#575e6b')) + poly('ma20', '#eab308');
 
     bars.forEach((b, i) => {{
+      const day = b.date.slice(0, 10);
+      if (o.selectedDate && day === o.selectedDate) {{
+        const xx = x(i).toFixed(1);
+        svg += `<line x1="${{xx}}" y1="${{pad.t}}" x2="${{xx}}" y2="${{H - pad.b}}" stroke="#eceef2" stroke-width="1" stroke-dasharray="2,2" opacity="0.65"/>`;
+      }}
       const col = b.close >= b.open ? '#22c55e' : '#ef4444';
       const xx = x(i).toFixed(1);
       const top = y(Math.max(b.open, b.close)), bot = y(Math.min(b.open, b.close));
       const bh = Math.max(bot - top, 1);
+      const bw = Math.min(Math.max(cw * 0.64, 3), 24);
       svg += `<line x1="${{xx}}" y1="${{y(b.high).toFixed(1)}}" x2="${{xx}}" y2="${{y(b.low).toFixed(1)}}" stroke="${{col}}" stroke-width="1"/>`;
-      svg += `<rect x="${{(x(i) - Math.max(cw * 0.32, 1.5)).toFixed(1)}}" y="${{top.toFixed(1)}}" width="${{Math.max(cw * 0.64, 3).toFixed(1)}}" height="${{bh.toFixed(1)}}" fill="${{col}}"/>`;
+      svg += `<rect x="${{(x(i) - bw / 2).toFixed(1)}}" y="${{top.toFixed(1)}}" width="${{bw.toFixed(1)}}" height="${{bh.toFixed(1)}}" fill="${{col}}"/>`;
+      if (o.timeAxis) {{
+        const step = Math.max(1, Math.ceil(bars.length / 8));
+        if (i % step === 0 || i === bars.length - 1) {{
+          const tm = b.date.length >= 16 ? b.date.slice(11, 16) : b.date;
+          svg += `<text x="${{xx}}" y="${{H - 4}}" text-anchor="middle" fill="#8a919e" font-size="9" font-family="JetBrains Mono">${{tm}}</text>`;
+        }}
+      }}
+      if (o.clickable) {{
+        svg += `<rect class="k-hit" data-date="${{day}}" x="${{(pad.l + i * cw).toFixed(1)}}" y="${{pad.t}}" width="${{cw.toFixed(2)}}" height="${{(H - pad.t - pad.b).toFixed(1)}}" fill="transparent"><title>${{day}} O:${{b.open.toFixed(2)}} H:${{b.high.toFixed(2)}} L:${{b.low.toFixed(2)}} C:${{b.close.toFixed(2)}}</title></rect>`;
+      }}
     }});
 
     (markers || []).forEach(m => {{
@@ -805,9 +862,30 @@ def render_dashboard_html(
       }}
     }});
 
-    const last = bars[bars.length - 1];
-    svg += `<text x="${{pad.l}}" y="${{H - 4}}" fill="#575e6b" font-size="9" font-family="JetBrains Mono">${{bars[0].date}} → ${{last.date}} (MA20 黄 / MA60 灰)</text></svg>`;
-    return svg;
+    if (o.timeAxis) {{
+      const lo = Math.min(...bars.map(b => b.low)), hi = Math.max(...bars.map(b => b.high));
+      svg += `<text x="${{W - pad.r + 4}}" y="${{pad.t + 6}}" fill="#8a919e" font-size="9" font-family="JetBrains Mono">${{hi.toFixed(2)}}</text>`;
+      svg += `<text x="${{W - pad.r + 4}}" y="${{H - pad.b}}" fill="#8a919e" font-size="9" font-family="JetBrains Mono">${{lo.toFixed(2)}}</text>`;
+    }} else {{
+      const last = bars[bars.length - 1];
+      const hint = o.clickable ? ' · 点击日线透视 30M/60M' : '';
+      svg += `<text x="${{pad.l}}" y="${{H - 4}}" fill="#575e6b" font-size="9" font-family="JetBrains Mono">${{bars[0].date}} → ${{last.date}} (MA20黄/MA60灰${{hint}})</text>`;
+    }}
+    return svg + '</svg>';
+  }}
+
+  async function openDrill(dateStr) {{
+    if (!curData) return;
+    drillDate = dateStr; drillLoading = true; drillData = null;
+    paintInspector();
+    try {{
+      const r = await fetch(`/api/kline_drill?market=${{encodeURIComponent(curData.market)}}&code=${{encodeURIComponent(curData.code)}}&date=${{encodeURIComponent(dateStr)}}`);
+      drillData = await r.json();
+    }} catch {{
+      drillData = {{ date: dateStr, m30: [], m60: [] }};
+    }}
+    drillLoading = false;
+    paintInspector();
   }}
 
   function paintInspector() {{
@@ -822,6 +900,31 @@ def render_dashboard_html(
         }}</tbody></table>`
       : '<div class="empty-note">暂无该标的自动成交流水。</div>';
 
+    let drillHtml = '';
+    if (curTf === 'daily' && drillDate) {{
+      const dBar = (curData.daily || []).find(b => b.date.slice(0, 10) === drillDate);
+      const pct = dBar && dBar.open ? ((dBar.close / dBar.open - 1) * 100) : 0;
+      const pctCls = pct >= 0 ? 'pos' : 'neg';
+      const summary = dBar ? `O ${{dBar.open.toFixed(2)}} H ${{dBar.high.toFixed(2)}} L ${{dBar.low.toFixed(2)}} C <span class="${{pctCls}}">${{dBar.close.toFixed(2)}} (${{pct >= 0 ? '+' : ''}}${{pct.toFixed(2)}}%)</span>` : '';
+      const subBars = drillData ? (drillData[drillTf] || []) : [];
+      const body = drillLoading
+        ? '<div class="dim small mono" style="padding:10px 0">LOADING INTRADAY...</div>'
+        : (subBars.length
+            ? renderChart(subBars, null, null, {{ height: 165, timeAxis: true, hideMa60: true }})
+            : '<div class="empty-note">该日期超出数据源分钟线回溯范围（A股30M约40日/60M约80日，美股约60日）。</div>');
+      drillHtml = `<div class="drill-box">
+        <div class="drill-hdr">
+          <div class="mono small"><span class="strong">透视 ${{drillDate}}</span> <span class="dim">${{summary}}</span></div>
+          <div class="tf-tabs">
+            <button class="tf-btn mono ${{drillTf==='m30'?'active':''}}" data-dtf="m30">30M</button>
+            <button class="tf-btn mono ${{drillTf==='m60'?'active':''}}" data-dtf="m60">60M</button>
+            <button class="tf-btn mono" data-dtf="close">×</button>
+          </div>
+        </div>
+        <div>${{body}}</div>
+      </div>`;
+    }}
+
     bodyEl.innerHTML = `
       <div>
         <div class="block-title">
@@ -831,7 +934,7 @@ def render_dashboard_html(
             <button class="tf-btn mono ${{curTf==='m30'?'active':''}}" data-tf="m30">30M 窗口</button>
           </div>
         </div>
-        <div class="chart-box">${{renderChart(bars, curData.levels, curData.markers)}}</div>
+        <div class="chart-box">${{renderChart(bars, curData.levels, curData.markers, {{ clickable: curTf === 'daily', selectedDate: drillDate }})}}${{drillHtml}}</div>
       </div>
       <div>
         <div class="block-title"><span>策略条件拆解</span><span class="mono dim small">${{curData.signal_type}}</span></div>
@@ -841,7 +944,13 @@ def render_dashboard_html(
         <div class="block-title"><span>专属操作流水</span><span class="mono dim small">${{(curData.decisions||[]).length}} OPS</span></div>
         ${{logs}}
       </div>`;
-    bodyEl.querySelectorAll('.tf-btn').forEach(btn => btn.onclick = () => {{ curTf = btn.dataset.tf; paintInspector(); }});
+    bodyEl.querySelectorAll('.tf-btn[data-tf]').forEach(btn => btn.onclick = () => {{ curTf = btn.dataset.tf; paintInspector(); }});
+    bodyEl.querySelectorAll('.tf-btn[data-dtf]').forEach(btn => btn.onclick = () => {{
+      if (btn.dataset.dtf === 'close') {{ drillDate = null; drillData = null; }}
+      else {{ drillTf = btn.dataset.dtf; }}
+      paintInspector();
+    }});
+    bodyEl.querySelectorAll('.k-hit').forEach(hit => hit.onclick = () => openDrill(hit.dataset.date));
   }}
 
   document.querySelectorAll('.copy-btn').forEach(btn => {{
@@ -857,7 +966,7 @@ def render_dashboard_html(
       bodyEl.innerHTML = '<div class="dim small mono">LOADING...</div>';
       insp.classList.add('open'); insp.setAttribute('aria-hidden', 'false');
       const r = await fetch(`/api/stock?market=${{encodeURIComponent(m)}}&code=${{encodeURIComponent(code)}}`);
-      curData = await r.json(); curTf = 'daily';
+      curData = await r.json(); curTf = 'daily'; drillDate = null; drillData = null; drillLoading = false;
       titleEl.textContent = `${{curData.name}} (${{curData.code}})`;
       subEl.textContent = `${{curData.market}} · ${{curData.etf_name || ''}}`;
       paintInspector();
@@ -925,6 +1034,8 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
                         state, _ = run_decision_cycle(res, state_dir=state_dir)
                         _tick_orders(m, res, state)
 
+    intraday_cache: dict[tuple[str, str, int], tuple[float, Any]] = {}
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
@@ -941,6 +1052,16 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
                 results, ledgers = get_results(mkt, force=False)
                 state, recent, _ = ledgers[mkt]
                 payload = build_stock_detail_payload(results[0], code, state=state, decisions=recent, fetch_30m=True)
+                self._send(200, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False))
+                return
+            if parsed.path == "/api/kline_drill":
+                mkt = qs.get("market", ["CN"])[0].upper()
+                code = qs.get("code", [""])[0].strip()
+                date_str = qs.get("date", [""])[0].strip()
+                if mkt not in ("CN", "US") or not code or len(date_str) < 10:
+                    self._send(400, "application/json; charset=utf-8", json.dumps({"error": "missing market, code, or date"}))
+                    return
+                payload = build_kline_drill_payload(mkt, code, date_str, intraday_cache=intraday_cache)
                 self._send(200, "application/json; charset=utf-8", json.dumps(payload, ensure_ascii=False))
                 return
             force = qs.get("refresh", ["0"])[0] == "1"
