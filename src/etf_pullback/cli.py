@@ -32,6 +32,7 @@ from etf_pullback.decision import (
 from etf_pullback.strategy import (
     SectorEval,
     StockSignal,
+    check_intraday_climax,
     evaluate_30m_trigger,
     evaluate_etf,
     evaluate_stock_in_sector,
@@ -587,7 +588,7 @@ def _render_market_section(
     return f"""<section class="market-sec">
       <div class="sec-bar">
         <h2>{mkt_label} <span class="mono dim">{res.as_of_date}</span></h2>
-        <span class="mono dim small">CAPITAL {cur}{res.capital:,.0f} · RISK 1.5% ({cur}{res.capital * 0.015:,.0f}) · MAX 50%</span>
+        <span class="mono dim small">CAPITAL {cur}{res.capital:,.0f} · RISK 1.0% ({cur}{res.capital * 0.01:,.0f}) · MAX 20%</span>
       </div>
       <div class="ticker-strip">{"".join(bench_items)}</div>
       <details class="band" data-key="{res.market}-sectors" open>
@@ -982,13 +983,32 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
     lock = threading.Lock()
     cache: dict[str, MarketScanResult] = {}
 
-    def _tick_orders(m: str, res: MarketScanResult, state: PortfolioState) -> tuple[PortfolioState, list[SmartOrder], list[DecisionRecord]]:
+    def _tick_orders(
+        m: str,
+        res: MarketScanResult,
+        state: PortfolioState,
+        check_climax: bool = False,
+    ) -> tuple[PortfolioState, list[SmartOrder], list[DecisionRecord]]:
         orders = load_orders(state_dir / f"orders_{m.lower()}.json")
         watch_codes = [p.code for p in state.positions] + [o.code for o in orders if o.status == "ACTIVE"]
         if watch_codes:
             live = fetch_live_prices(m, watch_codes)
+            climax_signals: dict[str, tuple[str, float, float, float, float]] = {}
+            if check_climax and live:
+                bpd_30, bpd_60 = (8, 4) if m == "CN" else (13, 7)
+                for p in state.positions:
+                    px = live.get(p.code, 0.0)
+                    if px <= p.entry_price:
+                        continue
+                    daily_df = res.quotes.get(p.code)
+                    for scale, bpd, lbl in ((30, bpd_30, "30M"), (60, bpd_60, "60M")):
+                        idf = fetch_intraday_series(m, p.code, scale=scale)
+                        hit = check_intraday_climax(daily_df, idf, bars_per_day=bpd)
+                        if hit is not None:
+                            climax_signals[p.code] = (lbl, hit[0], hit[1], hit[2], hit[3])
+                            break
             if live:
-                state, orders, _ = process_intraday_orders(m, state_dir, live)
+                state, orders, _ = process_intraday_orders(m, state_dir, live, climax_signals=climax_signals)
         recent = load_recent_decisions(state_dir / f"decisions_{m.lower()}.jsonl", limit=15)
         (report_dir / f"journal_{m.lower()}.md").write_text(render_journal_markdown(state, recent), encoding="utf-8")
         return state, orders, recent
@@ -1032,7 +1052,7 @@ def serve_dashboard(report_dir: Path, state_dir: Path, port: int = 8000) -> None
                     if m in cache:
                         res = cache[m]
                         state, _ = run_decision_cycle(res, state_dir=state_dir)
-                        _tick_orders(m, res, state)
+                        _tick_orders(m, res, state, check_climax=True)
 
     intraday_cache: dict[tuple[str, str, int], tuple[float, Any]] = {}
 

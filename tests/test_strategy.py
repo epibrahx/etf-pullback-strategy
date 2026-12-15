@@ -24,18 +24,18 @@ def _make_uptrend_df(n: int = 80, start: float = 10.0, step: float = 0.08, vol: 
 
 
 def test_turtle_position_sizing_and_7pct_cap():
-    # 500k capital, 1.5% risk = 7,500 RMB. Entry 20.0, local_low 19.5 -> stop_pct ~ 3.9625%
+    # 500k capital, 1.0% risk = 5,000 RMB. Entry 20.0, local_low 19.5 -> stop_pct ~ 3.9625%
     plan = calculate_position(entry_price=20.0, local_low=19.5, capital=500_000, lot_size=100)
     assert plan.valid is True
     assert 0.039 < plan.stop_pct < 0.041
-    # Target ~189,274 -> 9,400 shares (~37.6%, under 50% safety cap)
-    assert plan.shares == 9400
-    assert plan.weight_pct <= 0.50
+    # Target ~126,182 -> min(126,182, 100,000 20% cap) = 5,000 shares
+    assert plan.shares == 5000
+    assert plan.weight_pct <= 0.20
 
-    # Extremely tight stop still respects 50% black-swan cap
+    # Extremely tight stop still respects 20% black-swan cap
     tight = calculate_position(entry_price=20.0, local_low=19.9, capital=500_000, lot_size=100)
     assert tight.valid is True
-    assert tight.weight_pct <= 0.50
+    assert tight.weight_pct <= 0.20
 
     # Wide stop (>7%) must be rejected to prevent chasing extended rebounds
     wide = calculate_position(entry_price=20.0, local_low=18.5, capital=500_000, lot_size=100)
@@ -187,7 +187,7 @@ def test_autonomous_decision_lifecycle(tmp_path):
     state, recs1 = run_decision_cycle(scan1, state_dir=tmp_path)
     assert len(state.positions) == 1
     assert recs1[0].action == "BUY"
-    assert recs1[0].shares == 1300  # 500k * 1.5% / 5.44% = 137,867 -> 1,300 shares
+    assert recs1[0].shares == 900  # 500k * 1.0% / 5.44% = 91,911 -> 900 shares
 
     # Idempotency on same trading day, while still syncing mark-to-market latest price
     stock_intraday = _make_uptrend_df(25, start=95.0, step=0.2)
@@ -201,10 +201,10 @@ def test_autonomous_decision_lifecycle(tmp_path):
     assert recs_dup == []
     assert len(state_dup.positions) == 1
     assert state_dup.positions[0].last_price == 104.0
-    assert state_dup.positions[0].unrealized_pnl == (104.0 - 100.0) * 1300
+    assert state_dup.positions[0].unrealized_pnl == (104.0 - 100.0) * 900
     assert abs(state_dup.positions[0].unrealized_pnl_pct - 0.04) < 1e-6
 
-    # Day 2: Price surges to 122 (+22% above MA20=100) -> SELL_CLIMAX_HALF + MOVE_STOP_BE
+    # Day 2: Price surges to 122 (+22% above MA20=100, > 1.5R) -> SELL_CLIMAX_HALF + MOVE_STOP_BE
     stock_surge = _make_uptrend_df(25, start=95.0, step=0.2)
     stock_surge["close"] = 100.0
     stock_surge.loc[24, "close"] = 122.0
@@ -217,7 +217,7 @@ def test_autonomous_decision_lifecycle(tmp_path):
     actions2 = {r.action for r in recs2}
     assert "SELL_CLIMAX_HALF" in actions2
     assert "MOVE_STOP_BE" in actions2
-    assert state2.positions[0].shares == 700  # 1300 - 600 (half of 13 lots)
+    assert state2.positions[0].shares == 500  # 900 - 400 (half of 9 lots)
     assert state2.positions[0].current_stop == 100.0
 
     # Day 3: Price drops below breakeven stop (99.0 <= 100.0) -> SELL_STOP
@@ -346,24 +346,36 @@ def test_smart_orders_generation(tmp_path):
         regime_bullish=True, benchmarks=[], all_sectors=[sec], top_sectors=[sec],
         buy_signals=[], watch_signals=[sig_watch], quotes={"601225": held_df},
     )
-    orders = sync_smart_orders(scan, state, state_dir=tmp_path)
+    # Default sync disables ambush BUY_TRIGGER (validated in JoinQuant)
+    orders_default = sync_smart_orders(scan, state, state_dir=tmp_path)
+    assert "BUY_TRIGGER" not in {o.category for o in orders_default}
+
+    orders = sync_smart_orders(scan, state, state_dir=tmp_path, enable_ambush=True)
     cats = {o.category for o in orders}
     assert {"STOP_LOSS", "MOVE_BE", "CLIMAX_HALF", "BUY_TRIGGER"} <= cats
 
     buy_order = next(o for o in orders if o.category == "BUY_TRIGGER")
-    # Intraday tick: 600919 crosses buy trigger & 601225 hits 1R breakeven
+    # Intraday tick: 600919 crosses buy trigger; 601225 hits 1R intraday (ignored until EOD 1.5R)
     st2, orders2, recs2 = process_intraday_orders(
         "CN", tmp_path, {"600919": buy_order.trigger_price + 0.05, "601225": 30.60}, now_str="2026-12-09 10:30"
     )
     acts = {r.action for r in recs2}
     assert "AUTO_BUY" in acts
-    assert "AUTO_MOVE_BE" in acts
+    assert "AUTO_MOVE_BE" not in acts
     assert any(p.code == "600919" for p in st2.positions)
     assert any(o.order_id == "SL-600919" and o.status == "ACTIVE" for o in orders2)
 
-    # Intraday tick: 601225 drops to breakeven stop (28.52) -> AUTO_STOP
-    st3, _, recs3 = process_intraday_orders("CN", tmp_path, {"601225": 28.50}, now_str="2026-12-09 14:15")
-    assert any(r.action == "AUTO_STOP" and r.code == "601225" for r in recs3)
+    # Same-day T+1 lock: 600919 cannot be stopped out on entry_date 2026-12-09
+    st_t1, _, recs_t1 = process_intraday_orders("CN", tmp_path, {"600919": 10.0}, now_str="2026-12-09 14:00")
+    assert all(r.code != "600919" for r in recs_t1)
+    assert any(p.code == "600919" for p in st_t1.positions)
+
+    # Intraday climax full-exit triggers on 601225 (entered 2026-12-08, past T+1)
+    st3, _, recs3 = process_intraday_orders(
+        "CN", tmp_path, {"601225": 31.20}, now_str="2026-12-09 14:15",
+        climax_signals={"601225": ("30M", 31.20, 2.45, 3.60, 0.42)},
+    )
+    assert any(r.action == "AUTO_CLIMAX_EXIT" and r.code == "601225" for r in recs3)
     assert all(p.code != "601225" for p in st3.positions)
 
 

@@ -25,6 +25,7 @@ MODE = "baseline"             # "baseline" | "range_filter" | "m30_volume_price"
 EXIT_MODE = "intraday_climax" # "intraday_climax" | "baseline"
 BE_MODE = "be_1.5r"           # "off" | "be_1.5r" (尾盘1.5R保本) | "half_1r" | "full_1r"
 ENABLE_AMBUSH = False         # False: 仅尾盘右侧确认买入 (聚宽实证最优) | True: 开启盘中埋伏单
+CONFIRM_30M = False           # 聚宽实证已Pass(过滤掉75%低吸买点导致转亏)，保持 False
 RISK_PER_TRADE = 0.01
 MAX_POS_PCT = 0.20
 MAX_POSITIONS = 99
@@ -402,15 +403,33 @@ def _check_entry_signal(sec, mode):
     prior_box_low = float(l.iloc[-30:-3].min())
     recent_2d_low = float(l.iloc[-2:].min())
     if c_now >= ma60 * 0.96 and (prior_box_low * 0.965 <= recent_2d_low <= prior_box_low * 1.008) and c_now > prior_box_low and is_bull:
-        return (c_now, recent_2d_low, "SPRING")
+        if _confirm_30m(sec):
+            return (c_now, recent_2d_low, "SPRING")
 
     # Pullback to MA20
     recent_3d_low = float(l.iloc[-3:].min())
     had_impulse = float(h.iloc[-20:].max()) >= ma20 * 1.04
     touched_ma20 = (ma20 * 0.965 <= recent_3d_low <= ma20 * 1.025) and (c_now <= ma20 * 1.055)
     if c_now > ma60 and had_impulse and touched_ma20 and vol_shrink <= 0.55 and right_confirm:
-        return (c_now, recent_3d_low, "PULLBACK")
+        if _confirm_30m(sec):
+            return (c_now, recent_3d_low, "PULLBACK")
     return None
+
+
+def _confirm_30m(sec):
+    """对齐线上 evaluate_30m_trigger: 30m 收阳、站上前一根收盘与 30m MA20、且量能 >= 前10根均量 0.90x。"""
+    if not CONFIRM_30M:
+        return True
+    df30 = get_bars(sec, count=22, unit="30m", fields=["open", "close", "volume"], include_now=True, df=True)
+    if df30 is None or len(df30) < 22:
+        return False
+    c30 = df30["close"].astype(float)
+    o30 = df30["open"].astype(float)
+    v30 = df30["volume"].astype(float)
+    ma20_30 = float(c30.iloc[-20:].mean())
+    v_ma10 = float(v30.iloc[-11:-1].mean())
+    v_ratio = (float(v30.iloc[-1]) / v_ma10) if v_ma10 > 0 else 1.0
+    return (float(c30.iloc[-1]) > float(o30.iloc[-1])) and (float(c30.iloc[-1]) > float(c30.iloc[-2])) and (float(c30.iloc[-1]) > ma20_30) and (v_ratio >= 0.90)
 
 
 def _check_climax_on_bars(df, bars_per_day):

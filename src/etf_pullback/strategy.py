@@ -65,13 +65,13 @@ def calculate_position(
     entry_price: float,
     local_low: float,
     capital: float = 500_000.0,
-    risk_per_trade: float = 0.015,
-    max_pos_pct: float = 0.50,
+    risk_per_trade: float = 0.01,
+    max_pos_pct: float = 0.20,
     stop_buffer: float = 0.015,
     max_stop_pct: float = 0.07,
     lot_size: int = 100,
 ) -> PositionPlan:
-    """Turtle risk-parity sizing: cap loss at 1.5% of equity, 50% stock black-swan cap, reject stops > 7%."""
+    """Turtle risk-parity sizing: cap loss at 1.0% of equity, 20% stock black-swan cap, reject stops > 7%."""
     stop_price = local_low * (1.0 - stop_buffer)
     stop_pct = (entry_price - stop_price) / entry_price if entry_price > 0 else 0.0
     breakeven_price = entry_price * (1.0 + max(stop_pct, 0.0))
@@ -313,3 +313,60 @@ def evaluate_30m_trigger(df_30m: pd.DataFrame | None, stop_buffer: float = 0.015
         stop_pct=stop_pct,
         note=note,
     )
+
+
+def check_intraday_climax(
+    daily_df: pd.DataFrame | None,
+    intraday_df: pd.DataFrame | None,
+    bars_per_day: int = 8,
+    corr_days: int = 10,
+    corr_min: float = 0.65,
+    z_min: float = 2.0,
+    vr_min: float = 2.8,
+    uwick_min: float = 0.30,
+) -> tuple[float, float, float, float] | None:
+    """Detect intraday climax exit when daily close tracks MA20 and 30m/60m spikes >=+2σ on >=2.8x slot volume with stall."""
+    if daily_df is None or len(daily_df) < 30 or intraday_df is None:
+        return None
+    dc = daily_df["close"].astype(float)
+    dma20 = dc.rolling(20).mean()
+    sub_c, sub_m = dc.iloc[-corr_days:], dma20.iloc[-corr_days:]
+    if not sub_m.notna().all():
+        return None
+    corr = float(sub_c.corr(sub_m))
+    if corr < corr_min or float(sub_m.iloc[-1]) <= float(sub_m.iloc[0]) or int((sub_c.iloc[-3:] > sub_m.iloc[-3:]).sum()) < 3:
+        return None
+
+    need = max(25, bars_per_day * 5)
+    if len(intraday_df) < need:
+        return None
+    c = intraday_df["close"].astype(float)
+    o = intraday_df["open"].astype(float)
+    h = intraday_df["high"].astype(float)
+    l = intraday_df["low"].astype(float)
+    v = intraday_df["volume"].astype(float)
+
+    ma20 = float(c.iloc[-20:].mean())
+    std20 = float(c.iloc[-20:].std(ddof=1))
+    if std20 <= 1e-8:
+        return None
+    c_now, o_now, h_now, l_now, v_now = float(c.iloc[-1]), float(o.iloc[-1]), float(h.iloc[-1]), float(l.iloc[-1]), float(v.iloc[-1])
+    z = (c_now - ma20) / std20
+    if z < z_min:
+        return None
+
+    slot_vols = [float(v.iloc[-1 - k * bars_per_day]) for k in range(1, 11) if len(v) > 1 + k * bars_per_day]
+    if len(slot_vols) < 3:
+        return None
+    slot_vma = float(np.mean(slot_vols))
+    if slot_vma <= 0:
+        return None
+    vr = v_now / slot_vma
+    if vr < vr_min:
+        return None
+
+    rng = max(h_now - l_now, 1e-6)
+    uwick = (h_now - max(o_now, c_now)) / rng
+    if uwick < uwick_min and c_now >= o_now:
+        return None
+    return (c_now, z, vr, uwick)
