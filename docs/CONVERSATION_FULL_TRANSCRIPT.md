@@ -4200,3 +4200,331 @@ The current local time is: 2026-12-15T18:51:23+08:00.
 <ADDITIONAL_METADATA>
 The current local time is: 2026-12-15T19:45:15+08:00.
 </ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 11:46:00] ASSISTANT
+
+正在将完整对话逐字记录推送到 InstaBox 并提交至 GitHub...
+
+---
+
+### [2026-12-15 11:46:08] ASSISTANT
+
+已将完整对话逐字记录（共 273 条原始发言，无总结）写入 [CONVERSATION_FULL_TRANSCRIPT.md](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/docs/CONVERSATION_FULL_TRANSCRIPT.md) 并推送到 GitHub `main`：
+
+- **Commit**：[`3bdc7ea`](https://github.com/epibrahx/etf-pullback-strategy/commit/3bdc7ea)
+- **文件链接**：https://github.com/epibrahx/etf-pullback-strategy/blob/main/docs/CONVERSATION_FULL_TRANSCRIPT.md
+
+未检查/风险：本次仅导出了对话文字原文（未包含工具调用内部日志与本轮最后一句本身）；因无代码改动未重跑 `pytest`。
+
+---
+
+### [2026-12-15 11:46:41] USER
+
+<USER_REQUEST>
+然后我要回测下BE_MODE = "half_1r"
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T19:46:41+08:00.
+</ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 11:46:41] ASSISTANT
+
+好的，在聚宽编辑器里把顶部第 22 行改为：
+```python
+BE_MODE = "half_1r"
+```
+确保 `ENABLE_AMBUSH = False`、`EXIT_MODE = "intraday_climax"`、`RISK_PER_TRADE = 0.01`、`MAX_POS_PCT = 0.20` 不变，直接运行近两年回测。
+
+跑完把收益概况和底部归因汇总发我就行。
+
+---
+
+### [2026-12-15 11:52:09] USER
+
+<USER_REQUEST>
+2025-06-26 11:30:00 - INFO  - [CLIMAX_EXIT 30m] 000001.XSHE @ 12.30 (cost=11.84, Z=2.55σ, VR=3.79x, uwick=35%)
+
+2025-07-21 11:00:00 - INFO  - [CLIMAX_EXIT 30m] 601688.XSHG @ 18.88 (cost=18.26, Z=2.06σ, VR=3.55x, uwick=50%)
+
+2025-08-21 13:30:00 - INFO  - [CLIMAX_EXIT 30m] 002517.XSHE @ 21.11 (cost=20.16, Z=2.58σ, VR=3.01x, uwick=49%)
+
+2025-08-22 14:00:00 - INFO  - [CLIMAX_EXIT 30m] 000776.XSHE @ 21.98 (cost=19.35, Z=2.87σ, VR=4.53x, uwick=46%)
+
+2025-08-29 11:00:00 - INFO  - [CLIMAX_EXIT 30m] 603799.XSHG @ 48.32 (cost=43.67, Z=2.21σ, VR=4.00x, uwick=34%)
+
+2025-12-05 14:00:00 - INFO  - [CLIMAX_EXIT 30m] 600309.XSHG @ 70.13 (cost=68.23, Z=2.28σ, VR=4.34x, uwick=50%)
+
+2026-01-28 11:00:00 - INFO  - [CLIMAX_EXIT 30m] 600309.XSHG @ 88.76 (cost=69.90, Z=2.22σ, VR=2.82x, uwick=76%)
+
+2026-03-02 10:00:00 - INFO  - [CLIMAX_EXIT 30m] 600989.XSHG @ 25.66 (cost=22.62, Z=3.98σ, VR=6.96x, uwick=0%)
+
+2026-03-06 14:00:00 - INFO  - [CLIMAX_EXIT 30m] 600160.XSHG @ 42.98 (cost=39.90, Z=2.62σ, VR=3.15x, uwick=38%)
+
+2026-03-12 14:30:00 - INFO  - [CLIMAX_EXIT 30m] 002459.XSHE @ 12.87 (cost=12.39, Z=2.16σ, VR=4.45x, uwick=35%)
+
+2026-07-30 14:00:00 - INFO  - [CLIMAX_EXIT 60m] 000001.XSHE @ 11.57 (cost=10.97, Z=2.43σ, VR=3.39x, uwick=31%)
+
+2026-08-05 10:30:00 - INFO  - [CLIMAX_EXIT 60m] 603259.XSHG @ 146.69 (cost=127.00, Z=2.20σ, VR=3.00x, uwick=39%)
+
+2026-08-20 10:00:00 - INFO  - [CLIMAX_EXIT 30m] 002142.XSHE @ 33.84 (cost=31.68, Z=2.78σ, VR=3.76x, uwick=43%)
+
+2026-08-21 11:30:00 - INFO  - [CLIMAX_EXIT 30m] 000983.XSHE @ 7.25 (cost=6.86, Z=2.10σ, VR=3.10x, uwick=60%)
+
+2026-12-14 23:59:59.001000 - INFO  - ========== 归因汇总 (MODE=baseline, EXIT=intraday_climax, 总平仓=186笔) ==========
+
+2026-12-14 23:59:59.001000 - INFO  - --- 按入场来源 ---
+
+2026-12-14 23:59:59.001000 - INFO  -   PULLBACK     | 186笔 | 胜率 51.1% | 均收益  +2.78% | 总盈亏   +146,452
+
+2026-12-14 23:59:59.001000 - INFO  - --- 按出场原因 ---
+
+2026-12-14 23:59:59.001000 - INFO  -   INIT_STOP    |  28笔 | 胜率  0.0% | 均收益  -4.46% | 总盈亏   -114,828
+
+2026-12-14 23:59:59.001000 - INFO  -   CLIMAX_60M   |   2笔 | 胜率 100.0% | 均收益 +10.39% | 总盈亏     +7,384
+
+2026-12-14 23:59:59.001000 - INFO  -   MA20_EXIT    |  81笔 | 胜率 32.1% | 均收益  +2.22% | 总盈亏    +23,438
+
+2026-12-14 23:59:59.001000 - INFO  -   ETF_EXIT     |  14笔 | 胜率 42.9% | 均收益  +7.40% | 总盈亏    +58,406
+
+2026-12-14 23:59:59.001000 - INFO  -   CLIMAX_30M   |  12笔 | 胜率 100.0% | 均收益  +8.53% | 总盈亏    +60,700
+
+2026-12-14 23:59:59.001000 - INFO  -   TP_1R_HALF   |  49笔 | 胜率 100.0% | 均收益  +4.80% | 总盈亏   +111,351
+
+2026-12-14 23:59:59.001000 - INFO  - --- 最差6个月份 ---
+
+2026-12-14 23:59:59.001000 - INFO  -   2025-11      |   8笔 | 胜率 12.5% | 均收益  -3.42% | 总盈亏    -32,351
+
+2026-12-14 23:59:59.001000 - INFO  -   2026-07      |  12笔 | 胜率 33.3% | 均收益  -0.32% | 总盈亏    -17,134
+
+2026-12-14 23:59:59.001000 - INFO  -   2025-10      |   5笔 | 胜率 20.0% | 均收益  -2.66% | 总盈亏    -15,635
+
+2026-12-14 23:59:59.001000 - INFO  -   2026-08      |  26笔 | 胜率 42.3% | 均收益  +0.71% | 总盈亏    -11,018
+
+2026-12-14 23:59:59.001000 - INFO  -   2026-09      |  14笔 | 胜率 50.0% | 均收益  +0.08% | 总盈亏     -8,533
+
+2026-12-14 23:59:59.001000 - INFO  -   2025-05      |   6笔 | 胜率 33.3% | 均收益  -0.78% | 总盈亏     -7,806
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T19:52:09+08:00.
+</ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 11:52:09] ASSISTANT
+
+非常漂亮的 A/B 对照，结果把「胜率 vs 总收益」的权衡展现得非常清晰：
+
+| 对比维度 | `be_1.5r`（`v0.5.0` 默认） | `half_1r`（本轮） | 差异解释 |
+| :--- | :---: | :---: | :--- |
+| **胜率** | 31.7% | **51.1%** | 49 笔 `TP_1R_HALF` 100% 落袋（均赚 +4.8%），把胜率直接拉高近 20% |
+| **总净盈亏** | **+287,999** | +146,452 | 1R 先卖一半导致主升浪只剩半仓在跑，**总利润几乎腰斩** |
+| **趋势/高潮利润** | `CLIMAX` +13.5 万<br>`MA20` +13.6 万<br>`ETF` +12.0 万 | `CLIMAX` +6.8 万<br>`MA20` +2.3 万<br>`ETF` +5.8 万 | 真正的大肉全被提前砍掉一半仓位 |
+| **最差单月亏损** | `2025-11` -3.6 万<br>`2025-10` -2.3 万 | **`2025-11` -3.2 万<br>`2025-10` -1.6 万** | 心理体感和月度回撤更平滑 |
+
+**一句话结论**：
+- **要钱（最大收益）**：用 `v0.5.0` 的 **`be_1.5r`**（+28.8 万），接受 31.7% 胜率，让全仓吃满主升浪。
+- **要心态（高胜率+平滑曲线）**：用 **`half_1r`**（51.1% 胜率），代价是利润少赚近一半。
+
+如果你希望**不牺牲全仓弹性（保留 `be_1.5r`），又能把胜率从 31.7% 往上提**，接下来最值得测的只剩一招：**给 `PULLBACK` 加上线上版已有的 `30M` 窗口二次确认过滤**（从源头砍掉 `INIT_STOP` 和 `MA20` 的假阳线诱多）。要加进脚本测一版吗？
+
+未检查/风险：上述对比基于两轮日志的逐笔净盈亏汇总，未比对两轮的最大回撤百分比与夏普比率（需结合聚宽「收益概述」页面确认）。
+
+---
+
+### [2026-12-15 11:57:31] USER
+
+<USER_REQUEST>
+试一下
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T19:57:31+08:00.
+</ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 11:58:04] ASSISTANT
+
+正在推送 `30M` 确认过滤到 InstaBox 并运行单测...
+
+---
+
+### [2026-12-15 11:58:10] ASSISTANT
+
+已把 `CONFIRM_30M = True` 过滤加到 [joinquant_strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/scripts/joinquant_strategy.py)，并通过 InstaBox `pytest` 10/10 校验：
+
+- **新增控制开关**：`CONFIRM_30M = True`（第 24 行，其他参数均保持 `v0.5.0` 的最佳底座：`BE_MODE = "be_1.5r"`、`ENABLE_AMBUSH = False`、`EXIT_MODE = "intraday_climax"`）。
+- **过滤逻辑（对齐线上 `evaluate_30m_trigger`）**：`14:50` 日线出现 `PULLBACK` / `SPRING` 买点时，必须同时满足最近一根 `30m` K 线收阳、高于前一根 `30m` 收盘价、站上 `30m MA20`，且成交量 `>=` 前 10 根 `30m` 均量的 `0.90x`，否则放弃该信号。
+
+复制 [joinquant_strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/scripts/joinquant_strategy.py) 到聚宽跑一遍，看胜率和总收益是否同步提升。
+
+未检查/风险：本次改动尚未在聚宽真实分钟行情中跑过，也尚未提交推送到 GitHub。
+
+---
+
+### [2026-12-15 11:58:16] USER
+
+<USER_REQUEST>
+我说的是在回测里面再试一下
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T19:58:16+08:00.
+</ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 11:58:16] ASSISTANT
+
+对，刚刚改的正是聚宽回测脚本 [joinquant_strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/scripts/joinquant_strategy.py)（本机和 InstaBox 都没有聚宽的历史行情库）。
+
+你直接把新版 [joinquant_strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/scripts/joinquant_strategy.py) 贴进聚宽跑一遍，看 `CONFIRM_30M = True` 后的归因汇总和收益率变化就行。
+
+---
+
+### [2026-12-15 11:58:42] USER
+
+<USER_REQUEST>
+ok
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T19:58:42+08:00.
+</ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 11:58:42] ASSISTANT
+
+好的，跑完发我。
+
+---
+
+### [2026-12-15 12:03:28] USER
+
+<USER_REQUEST>
+2026-03-02 10:00:00 - INFO  - [CLIMAX_EXIT 30m] 600989.XSHG @ 25.66 (cost=23.92, Z=3.98σ, VR=6.96x, uwick=0%)
+
+2026-08-21 11:30:00 - INFO  - [CLIMAX_EXIT 30m] 000983.XSHE @ 7.25 (cost=6.86, Z=2.10σ, VR=3.10x, uwick=60%)
+
+2026-12-14 23:59:59.001000 - INFO  - ========== 归因汇总 (MODE=baseline, EXIT=intraday_climax, 总平仓=31笔) ==========
+
+2026-12-14 23:59:59.001000 - INFO  - --- 按入场来源 ---
+
+2026-12-14 23:59:59.001000 - INFO  -   PULLBACK     |  31笔 | 胜率 19.4% | 均收益  -0.87% | 总盈亏    -23,325
+
+2026-12-14 23:59:59.001000 - INFO  - --- 按出场原因 ---
+
+2026-12-14 23:59:59.001000 - INFO  -   INIT_STOP    |   5笔 | 胜率  0.0% | 均收益  -4.55% | 总盈亏    -21,715
+
+2026-12-14 23:59:59.001000 - INFO  -   MA20_EXIT    |  20笔 | 胜率 20.0% | 均收益  -0.70% | 总盈亏    -10,478
+
+2026-12-14 23:59:59.001000 - INFO  -   ETF_EXIT     |   2笔 | 胜率  0.0% | 均收益  -1.47% | 总盈亏     -2,878
+
+2026-12-14 23:59:59.001000 - INFO  -   BE_STOP      |   2笔 | 胜率  0.0% | 均收益  -0.13% | 总盈亏       -245
+
+2026-12-14 23:59:59.001000 - INFO  -   CLIMAX_30M   |   2笔 | 胜率 100.0% | 均收益  +6.38% | 总盈亏    +11,992
+
+2026-12-14 23:59:59.001000 - INFO  - --- 最差6个月份 ---
+
+2026-12-14 23:59:59.001000 - INFO  -   2026-07      |   4笔 | 胜率  0.0% | 均收益  -3.99% | 总盈亏    -14,843
+
+2026-12-14 23:59:59.001000 - INFO  -   2026-11      |   3笔 | 胜率  0.0% | 均收益  -2.95% | 总盈亏     -7,313
+
+2026-12-14 23:59:59.001000 - INFO  -   2025-11      |   3笔 | 胜率 33.3% | 均收益  -2.25% | 总盈亏     -6,636
+
+2026-12-14 23:59:59.001000 - INFO  -   2026-09      |   4笔 | 胜率  0.0% | 均收益  -1.23% | 总盈亏     -4,579
+
+2026-12-14 23:59:59.001000 - INFO  -   2025-12      |   1笔 | 胜率  0.0% | 均收益  -4.81% | 总盈亏     -4,335
+
+2026-12-14 23:59:59.001000 - INFO  -   2025-10      |   1笔 | 胜率  0.0% | 均收益  -3.98% | 总盈亏     -3,753
+这个策略不行，pass掉了
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T20:03:28+08:00.
+</ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 12:03:59] ASSISTANT
+
+正在将 `CONFIRM_30M = False` 恢复回 InstaBox 并运行单测...
+
+---
+
+### [2026-12-15 12:04:04] ASSISTANT
+
+彻底 Pass：`CONFIRM_30M = True` 把交易从 123 笔砍到 31 笔，总盈亏直接从 **`+287,999` 跌到 `-23,325`**（胜率 19.4%）。原因很清楚：缩量回踩的真低吸点在尾盘 `30m` 往往还是缩量整固，硬卡 `30m` 放量拉升反而把 75% 的好买点砍没了，只留下尾盘偷袭拉高、次日容易吃面的票。
+
+已把 [joinquant_strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/scripts/joinquant_strategy.py) 改回 `CONFIRM_30M = False` 并通过 InstaBox `pytest` 10/10 验证（回到 `v0.5.0` 最强配置：`+287,999`）。
+
+**几轮聚宽 A/B 实证全部水落石出**：
+- **最优盈利配置（`v0.5.0`）**：`ENABLE_AMBUSH = False` + `CONFIRM_30M = False` + `RISK_PER_TRADE = 1%` + `MAX_POS_PCT = 20%` + `BE_MODE = "be_1.5r"` + `EXIT_MODE = "intraday_climax"`（**两年净赚 `+28.8 万`**）。
+- **如果偏爱高胜率（51.1%）**：把 `BE_MODE` 切到 `"half_1r"`（净赚 `+14.6 万`，月度更平滑）。
+
+你要把现在 `v0.5.0` 这套聚宽实证最优策略正式同步上线到线上代码（[strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/src/etf_pullback/strategy.py) + [decision.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/src/etf_pullback/decision.py) + InstaBox 服务）吗？
+
+未检查/风险：当前 `scripts/joinquant_strategy.py` 恢复 `CONFIRM_30M = False` 的修改尚未提交推送到 GitHub。
+
+---
+
+### [2026-12-15 12:04:47] USER
+
+<USER_REQUEST>
+还是直接用be_1.5r
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T20:04:47+08:00.
+</ADDITIONAL_METADATA>
+
+---
+
+### [2026-12-15 12:06:46] ASSISTANT
+
+正在将 `be_1.5r` 定型策略同步到线上主代码并在 InstaBox 运行单测...
+
+---
+
+### [2026-12-15 12:07:42] ASSISTANT
+
+正在重启 InstaBox 看板服务、验证实时页面并推送到 GitHub...
+
+---
+
+### [2026-12-15 12:08:21] ASSISTANT
+
+正在确认公网看板已刷新为最新参数...
+
+---
+
+### [2026-12-15 12:08:28] ASSISTANT
+
+已将聚宽实证最优的 **`be_1.5r` 定型版本** 正式同步到线上主代码、重启 InstaBox 服务并推送至 GitHub `main`（提交 [`aabc027`](https://github.com/epibrahx/etf-pullback-strategy/commit/aabc027)）：
+
+### 线上更新内容
+1. **仓位与风险收口**（[strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/src/etf_pullback/strategy.py#L64-L74)、[cli.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/src/etf_pullback/cli.py#L590)）：
+   - 单笔最大风险从 `1.5%` 调为 **`1.0%`**，单票安全上限从 `50%` 降为 **`20%`**（防重仓集中回撤）。
+2. **`1.5R` 尾盘保本 + 停用粗糙埋伏买单 + A 股 T+1 锁**（[decision.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/src/etf_pullback/decision.py)）：
+   - 取消盘中 `1R` 毛刺扫保本，改为 `run_decision_cycle` 收盘确认浮盈达 **`1.5R`** 后再将止损上移至成本价；
+   - `sync_smart_orders` 默认关闭 `enable_ambush=False`，不再自动挂盘中 `BUY_TRIGGER` 埋伏单；
+   - `process_intraday_orders` 新增 A 股 **`entry_date == trade_date` T+1 锁**，当日新开仓不会在同日盘中卖出。
+3. **盘中 `30M / 60M` 巨量高潮全仓清仓**（[strategy.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/src/etf_pullback/strategy.py#L319-L368)、[cli.py](file:///Users/tongqing/.gemini/antigravity/scratch/etf-pullback-strategy/src/etf_pullback/cli.py#L985-L1012)）：
+   - 盘中守护循环对浮盈且日线与 `MA20` 正相关（`10D corr >= 0.65`）的持仓检查 `30M` / `60M`：若出现 **`Z >= 2.0σ` + 同槽位量比 `>= 2.8x` + 上影 `>= 30%` 或收阴**，触发 **`AUTO_CLIMAX_EXIT`** 全仓清仓。
+
+### 验证结果
+- **InstaBox 单测**：`uv run pytest -v` **10/10 通过**。
+- **公网看板**：https://8000-agrfjlj6vezoj7gw346pvqujpu.instabox.tech 已实时刷新为 `RISK 1.0% (¥5,000) · MAX 20%`。
+
+未检查/风险：对现有已有持仓（此前按旧参数建仓）未做强制缩仓，会在后续交易中随止盈/止损自然过渡到新仓位上限；另外，新加的线上盘中 `check_intraday_climax` 仅在单元测试用构造数据覆盖，尚未在实时交易时段经历真实推送成交。
+
+---
+
+### [2026-12-15 12:08:58] USER
+
+<USER_REQUEST>
+会话都同步github
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-15T20:08:58+08:00.
+</ADDITIONAL_METADATA>
