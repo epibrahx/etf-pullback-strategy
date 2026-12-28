@@ -50,6 +50,7 @@ uv run etf-scan --serve 8000
 
 - [AGENTS.md](./AGENTS.md) — AI Agent 快速接手指南、架构地图与不变量约束
 - [docs/SOP.md](./docs/SOP.md) — 《ETF 顺势定位 + 个股回踩低吸》完整实盘 SOP
+- [docs/MARTIN_LUK.md](./docs/MARTIN_LUK.md) — Martin Luk playbook 实现说明（`martin_luk.py`：龙头读市、EMA 回调/反弹空、抛物线与假突破、0.3% 风险定仓；仅扫描信号，未接入自动决策账本）
 - [docs/CONVERSATION_ARCHIVE.md](./docs/CONVERSATION_ARCHIVE.md) — 策略演进、技术取舍与完整对话决策归档
 
 > **风险提示**：历史统计规律与技术信号不代表未来收益。回踩低吸策略在单边逼空疯牛中存在踏空风险，在快速轮动震荡市或突发跳空低开黑天鹅中可能面临连续止损或超预期滑点，仅供量化研究参考，不构成任何投资建议。

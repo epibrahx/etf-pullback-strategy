@@ -358,7 +358,7 @@ def check_intraday_climax(
     slot_vols = [float(v.iloc[-1 - k * bars_per_day]) for k in range(1, 11) if len(v) > 1 + k * bars_per_day]
     if len(slot_vols) < 3:
         return None
-    slot_vma = float(np.mean(slot_vols))
+    slot_vma = sum(slot_vols) / len(slot_vols)
     if slot_vma <= 0:
         return None
     vr = v_now / slot_vma

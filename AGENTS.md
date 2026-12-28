@@ -34,6 +34,7 @@
   - `CN`/`US` live snapshot: `fetch_live_prices` (~100ms batch quote via Tencent `qt.gtimg.cn` for CN) used on dashboard loads to sync real-time PnL.
   - `US` daily & 30m: `yfinance` batch download.
 - `src/etf_pullback/strategy.py` — Pure strategy math: `evaluate_etf`, `evaluate_stock_in_sector`, `evaluate_30m_trigger`, `calculate_position`.
+- `src/etf_pullback/martin_luk.py` — Martin Luk playbook scanner (leader-based market health, EMA pullback/rally-short, parabolic & fake-out shorts, 0.3% risk sizing). Scanner-only: NOT wired into the decision ledger; see `docs/MARTIN_LUK.md`.
 - `src/etf_pullback/decision.py` — Portfolio state machine (`portfolio_<mkt>.json`), append-only audit log (`decisions_<mkt>.jsonl`), `sync_positions_live_prices`, and markdown journal renderer.
 - `src/etf_pullback/cli.py` — CLI entrypoint (`etf-scan`), 3-band funnel terminal dashboard (`--serve 8000`), `/api/stock` JSON endpoint, and slide-over SVG K-line/marker Inspector.
 - `.github/workflows/` — `daily_scan.yml` (market close scan & ledger commit) and `wake_instabox.yml` (pre-close cron wake & refresh).
